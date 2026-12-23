@@ -582,7 +582,27 @@ guesses_of :: proc(p: ^Prover, loop: ^Turning) -> []Guess {
 	}
 	guess_pairs(&g, loop)
 	guess_lengths(&g, loop)
+	guess_struct_rules(&g)
 	return g.list[:]
+}
+
+// The invariants of the structs that have a name here.
+@(private = "file")
+guess_struct_rules :: proc(g: ^Guesses) {
+	p := g.p
+	if len(p.all.rules) == 0 {
+		return
+	}
+	seen: map[string]bool
+	#reverse for name in p.names {
+		if name.entity < 0 || seen[name.name] || name.name == "" {
+			continue
+		}
+		seen[name.name] = true
+		for clause in rules_of_variable(p.all, var_place(p, name.entity).type, name.name) {
+			guess(g, fmt.aprintf("rule %s", clause.text), "%s", clause_term(p, clause))
+		}
+	}
 }
 
 @(private = "file")

@@ -80,9 +80,17 @@ check_ensures :: proc(p: ^Prover, node: ^ast.Node, at_end: bool) {
 			pos.column -= 1
 		}
 		goal := clause_term(p, clause)
-		ask(p, {kind = .Contract, c = p.c, pos = pos, text = fmt.aprintf("`ensures: %s` may not hold here", clause.text)}, goal)
+		ask(p, {kind = .Contract, c = p.c, pos = pos, text = unkept_text(clause)}, goal)
 	}
 	p.names = names
+}
+
+@(private = "file")
+unkept_text :: proc(clause: Clause) -> string {
+	if clause.of != "" {
+		return fmt.aprintf("the invariant of `%s`, `%s`, may not hold here", clause.of, clause.text)
+	}
+	return fmt.aprintf("`ensures: %s` may not hold here", clause.text)
 }
 
 // What a contract can name: the parameters and the results. A local variable of the same name does not count.

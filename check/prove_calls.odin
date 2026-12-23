@@ -732,16 +732,22 @@ require :: proc(p: ^Prover, clause: Clause, info: ^PProc, c: ^Check, call: ^ast.
 	goal := clause_term(p, clause)
 	inner := p.c
 	p.c = c
-	q := question(p, .Contract, call.pos, fmt.aprintf("`%s` needs `%s`, which may not hold here", info.name, clause.text))
+	q := question(p, .Contract, call.pos, fmt.aprintf("`%s` needs `%s`%s, which may not hold here", info.name, clause.text, whose(clause)))
 	p.c = inner
 	ask(p, q, goal)
+}
+
+whose :: proc(clause: Clause) -> string {
+	return clause.of == "" ? "" : fmt.aprintf(" (the invariant of `%s`)", clause.of)
 }
 
 // Whether a clause of a contract holds in this state.
 clause_term :: proc(p: ^Prover, clause: Clause) -> string {
 	spec, pos := p.spec, p.spec_pos
+	c := p.c
 	p.spec, p.spec_pos = true, clause.pos
-	defer p.spec, p.spec_pos = spec, pos
+	p.c = clause.c == nil ? c : clause.c
+	defer p.spec, p.spec_pos, p.c = spec, pos, c
 	return name_term(p, "Bool", spec_term(p, clause.spec), "claim")
 }
 

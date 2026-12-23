@@ -48,6 +48,7 @@ PProc :: struct {
 	requires: []Clause,
 	expects:  []Clause, // what callers must see to: `requires` and the asserts it starts with
 	ensures:  []Clause,
+	makes:    []string, // parameters that need not keep the invariants of their structs yet
 	leading:  map[^ast.Call_Expr]bool, // the asserts it starts with
 	params:   []PParam,
 	results:  []PParam,
@@ -77,6 +78,7 @@ Prove :: struct {
 	comments: map[Comment_At]string, // comments that have a line to themselves
 	used:     map[Comment_At]bool, // contracts and invariants that belong to something
 	constants: map[i32]Constant_At,
+	rules:    map[string]^Struct_Rules, // by the name of the struct
 	procs:    map[i32]^PProc,
 	order:    [dynamic]^PProc,
 }
@@ -161,6 +163,7 @@ load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 	for &c in all.checks {
 		collect_parts(all, &c)
 		collect_prove_procs(all, &c)
+		collect_struct_rules(all, &c)
 	}
 	for info in all.order {
 		read_contract(all, info)
@@ -223,7 +226,6 @@ collect_constants :: proc(all: ^Prove, c: ^Check) {
 }
 
 // Calls `see` for every `name :: value`.
-@(private = "file")
 each_constant :: proc(c: ^Check, data: rawptr, see: proc(data: rawptr, name, value: ^ast.Expr)) {
 	Seer :: struct {
 		data: rawptr,
@@ -668,15 +670,18 @@ report_strays :: proc(all: ^Prove, todo: []^PProc) {
 		pos := tokenizer.Pos{offset = line_start(at.file, at.line), line = at.line, column = 1}
 		word, _, _ := strings.partition(text, ":")
 		switch word {
-		case "requires", "ensures":
+		case "requires", "ensures", "makes":
 			if text != word {
 				report(at.file, pos, "`%s:` is not directly above a procedure, so nothing checks it", word)
 			}
 		case "require", "ensure", "invariants":
 			if text != word {
-				report(at.file, pos, "`%s:` is not a word of the prover, which knows `requires:`, `ensures:` and `invariant:`", word)
+				report(at.file, pos, "`%s:` is not a word of the prover, which knows `requires:`, `ensures:`, `makes:` and `invariant:`", word)
 			}
 		case "invariant":
+			if text != word && !is_in_procedure(all, at) {
+				report(at.file, pos, "`invariant:` is not directly above a struct or in it, so nothing checks it")
+			}
 			for info in todo {
 				if text != word && info.c == at.file && info.lit.pos.line <= at.line && at.line <= info.lit.end.line {
 					report(at.file, pos, "`invariant:` is not directly above a loop or first in its body, so nothing checks it")
@@ -684,6 +689,16 @@ report_strays :: proc(all: ^Prove, todo: []^PProc) {
 			}
 		}
 	}
+}
+
+@(private = "file")
+is_in_procedure :: proc(all: ^Prove, at: Comment_At) -> bool {
+	for info in all.order {
+		if info.c == at.file && info.lit.pos.line <= at.line && at.line <= info.lit.end.line {
+			return true
+		}
+	}
+	return false
 }
 
 @(private = "file")

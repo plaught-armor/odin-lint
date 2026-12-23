@@ -43,11 +43,14 @@ Clause :: struct {
 	spec: ^Spec,
 	text: string,
 	pos:  tokenizer.Pos,
+	c:    ^Check, // whose names it uses, nil for those of the procedure
+	of:   string, // the struct whose invariant it is
 }
 
 // Reads the comments above a procedure.
 read_contract :: proc(all: ^Prove, info: ^PProc) {
 	requires, ensures: [dynamic]Clause
+	makes: [dynamic]string
 	lines: [dynamic]int
 	src := strings.split_lines(info.c.file.src)
 	for line := info.lit.pos.line - 1; line > 0; line -= 1 {
@@ -71,8 +74,16 @@ read_contract :: proc(all: ^Prove, info: ^PProc) {
 		case word == "ensures" && colon != "":
 			append(&ensures, clause_of(all, info, line, rest))
 			info.marked = true
+		case word == "makes" && colon != "":
+			all.used[{info.c, line}] = true
+			for name in strings.split(rest, ",") {
+				append(&makes, strings.trim_space(name))
+			}
+			info.marked = true
 		}
 	}
+	info.makes = makes[:]
+	add_struct_rules(all, info, &requires, &ensures)
 	info.requires, info.ensures = requires[:], ensures[:]
 	expects: [dynamic]Clause
 	append(&expects, ..requires[:])
@@ -90,7 +101,6 @@ clause_of :: proc(all: ^Prove, info: ^PProc, line: int, text: string) -> Clause 
 	return clause
 }
 
-@(private = "file")
 make_clause :: proc(c: ^Check, line: int, text: string) -> (clause: Clause, problem: Maybe(string)) {
 	end := find_top(text, "//")
 	clause.text = strings.trim_space(end < 0 ? text : text[:end])
@@ -258,7 +268,6 @@ read_quantifier :: proc(s: ^Spec) -> (problem: Maybe(string)) {
 	return
 }
 
-@(private = "file")
 is_letter :: proc(b: byte) -> bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
 }
@@ -283,7 +292,6 @@ is_special :: proc(s: string) -> bool {
 }
 
 // Where `op` is, outside of all parentheses and quotes and before the first quantifier. -1 if nowhere.
-@(private = "file")
 find_top :: proc(s, op: string) -> int {
 	depth := 0
 	quote: byte
