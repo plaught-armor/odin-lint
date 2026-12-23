@@ -323,7 +323,9 @@ class Maker:
             self.scopes[0].append(("nest", "Nest", True))
         for _ in range(self.rng.randint(3, 9)):
             self.statement()
-        self.put(f"return {self.expr('int')}")
+        # The result depends on everything that is left, so a write that the prover forgets shows. Not with `~`, which the prover knows too little about.
+        left = self.known("int", True) + self.parts("int") + [f"int({n})" for t in ("u8", "i16") for n in self.known(t, True)]
+        self.put(f"return {' + '.join([self.expr('int')] + left)}")
         self.lines[:0] = [f"\tno_{type}: {type}" for type in sorted(self.zeros)]
         self.args = [self.constant(t) for t in ("int", "u8", "i16")] + [self.rng.choice(["0.5", "-3", "0", "10.25"])]
         return self
@@ -342,8 +344,9 @@ Nest :: struct {
 	list:  [3]Pair,
 }
 
+// wraps: made up
 mix :: proc(p, q: ^int, by: int) {
-	p^ = q^ ~ by
+	p^ = q^ - by
 	if by > 3 {
 		q^ = by
 	}
