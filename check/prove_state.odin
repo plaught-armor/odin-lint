@@ -56,6 +56,7 @@ PLoop :: struct {
 PFrame :: struct {
 	info:    ^PProc,
 	results: []i32, // where the results are kept, entities or made-up numbers
+	returned: []i32, // what the results were when the procedure returned
 	types:   []^PType,
 	returns: [dynamic]PState,
 	loops:   [dynamic]PLoop,
@@ -79,6 +80,7 @@ Prover :: struct {
 	inlined:   [dynamic]Inlined,
 	declared:  map[string]bool, // first values of globals and heaps
 	bound:     [dynamic]string, // variables of the quantifiers around this
+	uses:      ^[dynamic]Bound_Use, // where the elements that a quantifier speaks of are noted
 	spec:      bool, // reading a contract
 	spec_pos:  tokenizer.Pos,
 	quiet:     bool, // working out a guess: nothing is asked

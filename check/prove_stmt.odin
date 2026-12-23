@@ -10,6 +10,7 @@ new_frame :: proc(p: ^Prover, info: ^PProc) -> ^PFrame {
 	frame := new(PFrame)
 	frame.info = info
 	frame.results = make([]i32, len(info.results))
+	frame.returned = make([]i32, len(info.results))
 	p.frame = frame
 	for result, i in info.results {
 		index := result.entity
@@ -25,7 +26,8 @@ new_frame :: proc(p: ^Prover, info: ^PProc) -> ^PFrame {
 		} else {
 			v = unknown_val(p, result.type, "result")
 		}
-		p.state.vars[index] = v
+		frame.returned[i] = made_up(p)
+		start_var(p, index, v, nil)
 		if result.name != "" {
 			append(&p.names, PName{name = result.name, entity = index})
 		}
@@ -46,11 +48,18 @@ run_body :: proc(p: ^Prover, frame: ^PFrame) {
 	}
 }
 
-// The procedure ends here, with its results in place.
+// The procedure ends here, with its results in place. What is deferred sees them, but no longer changes what is returned.
 finish_return :: proc(p: ^Prover, node: ^ast.Node, at_end := false) {
+	vals := make([]Val, len(p.frame.results))
+	for index, i in p.frame.results {
+		vals[i] = read_place(p, var_place(p, index), node)
+	}
 	run_deferred(p, 0)
 	if p.state.dead || p.refused != "" {
 		return
+	}
+	for v, i in vals {
+		p.state.vars[p.frame.returned[i]] = v
 	}
 	if len(p.inlined) == 0 {
 		check_ensures(p, node, at_end)
@@ -83,7 +92,7 @@ contract_names :: proc(p: ^Prover) -> (names: [dynamic]PName) {
 		append(&names, PName{name = param.name, entity = param.entity})
 	}
 	for result, i in p.info.results {
-		index := p.frame.results[i]
+		index := p.frame.returned[i]
 		if result.name != "" {
 			append(&names, PName{name = result.name, entity = index})
 		}
@@ -279,9 +288,14 @@ decl_vals :: proc(p: ^Prover, n: ^ast.Value_Decl) -> []Val {
 declare_var :: proc(p: ^Prover, ident: ^ast.Ident, v: Val) {
 	index := entity_at(p.c, ident.pos.offset)
 	append(&p.names, PName{name = ident.name, entity = index})
+	start_var(p, index, v, ident)
+}
+
+@(private = "file")
+start_var :: proc(p: ^Prover, index: i32, v: Val, ident: ^ast.Ident) {
 	if !p.all.boxed[index] {
 		n := v
-		if len(v.term) >= 24 && len(p.bound) == 0 {
+		if ident != nil && len(v.term) >= 24 && len(p.bound) == 0 {
 			n.term = name_term(p, v.type.sort, v.term, ident.name)
 		}
 		p.state.vars[index] = n
@@ -397,7 +411,7 @@ exec_return :: proc(p: ^Prover, n: ^ast.Return_Stmt) {
 		return
 	}
 	for v, i in vals {
-		p.state.vars[p.frame.results[i]] = convert(p, v, results[i].type, n)
+		write_place(p, var_place(p, p.frame.results[i]), convert(p, v, results[i].type, n), n)
 	}
 	finish_return(p, n)
 }
@@ -408,7 +422,7 @@ return_failure :: proc(p: ^Prover, v: Val, node: ^ast.Node) {
 	if last < 0 || p.state.dead {
 		return
 	}
-	p.state.vars[p.frame.results[last]] = convert(p, v, p.frame.info.results[last].type, node)
+	write_place(p, var_place(p, p.frame.results[last]), convert(p, v, p.frame.info.results[last].type, node), node)
 	finish_return(p, node)
 }
 

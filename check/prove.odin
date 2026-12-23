@@ -127,7 +127,13 @@ load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 	}
 	all.checks = checks[:]
 	ptypes_init(&all.types, sem)
-	for e, i in sem.entities {
+	for &e, i in sem.entities {
+		// The compiler gives the variable of `for &x in` a package, as if it were a package variable.
+		for &c in all.checks {
+			if e.kind == .Variable && e.pkg != "" && shared_is_inside(&c, &e) {
+				e.pkg = ""
+			}
+		}
 		if e.pkg == "" || e.name == "" {
 			continue
 		}
@@ -409,6 +415,12 @@ run_one :: proc(all: ^Prove, info: ^PProc, dropped: map[string]bool, guessing: b
 	}
 	p.old = copy_pstate(p.state)
 	run_body(p, new_frame(p, info))
+	if len(p.questions) > 0 && p.refused == "" {
+		// From facts that contradict each other anything follows, so a proof that rests on them says nothing.
+		p.state.pc, p.state.dead = "true", false
+		text := "what the prover knows here contradicts itself, so it proves nothing: a contract that this procedure calls may be wrong"
+		ask(p, {kind = .Sane, c = p.c, pos = info.lit.pos, text = text}, "true")
+	}
 	return p
 }
 
@@ -491,7 +503,7 @@ report_proof :: proc(p: ^Prover) -> bool {
 	}
 	good := true
 	for q in p.questions {
-		if has_failed(q) {
+		if has_failed(q) && (good || q.kind != .Sane) {
 			report(q.c, q.pos, "%s", failure_text(q))
 			good = false
 		}

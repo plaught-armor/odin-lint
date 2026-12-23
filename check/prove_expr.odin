@@ -177,7 +177,7 @@ contract_name :: proc(p: ^Prover, name: string, kind: tf.Entity_Kind) -> (index:
 spec_place :: proc(p: ^Prover, name: string) -> (place: PPlace, ok: bool) {
 	#reverse for n in p.names {
 		if n.name == name {
-			if n.entity < 0 {
+			if n.entity == -1 {
 				return {kind = .Value, base = n.val, type = n.val.type}, true
 			}
 			return var_place(p, n.entity), true
@@ -438,6 +438,7 @@ element_place :: proc(p: ^Prover, n: ^ast.Index_Expr) -> PPlace {
 				"index `%s` can be out of range, `%s` has %d elements", short_text(p, n.index), short_text(p, n.expr), base.type.count,
 			)
 		}
+		note_use(p, "0", n.index)
 		if base.kind == .Row && len(base.path) == 0 {
 			return {kind = .Heap, object = base.object, index = index.term, from = base.type.elem, type = base.type.elem}
 		}
@@ -454,6 +455,7 @@ element_place :: proc(p: ^Prover, n: ^ast.Index_Expr) -> PPlace {
 			"index `%s` can be out of range of `%s`", short_text(p, n.index), short_text(p, n.expr),
 		)
 		at := s.type.dynamic_array ? index.term : fmt.aprintf("(+ (s_off %s) %s)", s.term, index.term)
+		note_use(p, s.type.dynamic_array ? "0" : fmt.aprintf("(s_off %s)", s.term), n.index)
 		return {kind = .Heap, object = fmt.aprintf("(s_obj %s)", s.term), index = at, from = s.type.elem, type = s.type.elem}
 	}
 	return no_place(p, n, "the prover cannot index `%s`", short_text(p, n.expr))

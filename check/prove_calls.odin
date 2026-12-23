@@ -3,6 +3,7 @@ package odin_lint
 import "core:fmt"
 import "core:odin/ast"
 import "core:odin/tokenizer"
+import "core:slice"
 import "core:strings"
 
 /*
@@ -607,11 +608,12 @@ run_inline :: proc(p: ^Prover, info: ^PProc, args: []Val, call: ^ast.Call_Expr) 
 	vals: [dynamic]Val
 	if p.refused == "" {
 		p.state = join_pstates(p, frame.returns[:])
-		for index in frame.results {
+		for index in frame.returned {
 			append(&vals, p.state.dead ? Val{} : p.state.vars[index])
 		}
-		for index in frame.results {
+		for index, i in frame.results {
 			delete_key(&p.state.vars, index)
+			delete_key(&p.state.vars, frame.returned[i])
 		}
 	}
 	pop(&p.inlined)
@@ -709,15 +711,79 @@ spec_term :: proc(p: ^Prover, s: ^Spec) -> string {
 
 @(private = "file")
 quantified :: proc(p: ^Prover, s: ^Spec) -> string {
+	plain := make([]Bound_Use, len(s.names))
+	for &use in plain {
+		use = {sign = 1, base = "0"}
+	}
+	uses: [dynamic]Bound_Use
+	outer := p.uses
+	p.uses = &uses
+	first := quantified_over(p, s, plain)
+	p.uses = outer
+	if outer != nil {
+		for use in uses {
+			if !slice.contains(s.names, use.name) {
+				append(outer, use)
+			}
+		}
+	}
+	if p.refused != "" {
+		return first
+	}
+	// The solver finds the case it needs by the memory that is read, so the variable has to be the place in memory itself:
+	// not i for s[i], but where s[i] is. Every place that is read with it gives one way to say the same.
+	ways := strings.builder_make()
+	count := 0
+	for use in uses {
+		if use.name != s.names[0] || count == MOST_WAYS {
+			continue
+		}
+		over := slice.clone(plain)
+		over[0] = use
+		for name, i in s.names[1:] {
+			for other in uses {
+				if other.name == name {
+					over[i + 1] = other
+					break
+				}
+			}
+		}
+		fmt.sbprintf(&ways, " %s", quantified_over(p, s, over))
+		count += 1
+	}
+	switch count {
+	case 0:
+		return first
+	case 1:
+		return strings.to_string(ways)[1:]
+	}
+	return fmt.aprintf("(and%s)", strings.to_string(ways))
+}
+
+MOST_WAYS :: 3
+
+// An element whose place is `base + variable`, or `base - variable`.
+Bound_Use :: struct {
+	name: string,
+	sign: int,
+	base: string,
+}
+
+// Writes the quantifier with variables that stand for `sign * (variable - base)`.
+@(private = "file")
+quantified_over :: proc(p: ^Prover, s: ^Spec, over: []Bound_Use) -> string {
 	low := val_of(p, s.low).term
 	high := val_of(p, s.high).term
 	named := len(p.names)
 	vars, ranges := strings.builder_make(), strings.builder_make()
-	for name in s.names {
+	for name, i in s.names {
 		index := fresh_name(p, name)
 		append(&p.bound, index)
-		append(&p.names, PName{name = name, entity = -1, val = math_int(p, index)})
 		fmt.sbprintf(&vars, "(%s Int)", index)
+		if over[i].base != "0" {
+			index = over[i].sign > 0 ? fmt.aprintf("(- %s %s)", index, over[i].base) : fmt.aprintf("(- %s %s)", over[i].base, index)
+		}
+		append(&p.names, PName{name = name, entity = -1, val = math_int(p, index)})
 		fmt.sbprintf(&ranges, " (<= %s %s) (%s %s %s)", low, index, s.closed ? "<=" : "<", index, high)
 	}
 	body := spec_term(p, s.a)
@@ -727,6 +793,97 @@ quantified :: proc(p: ^Prover, s: ^Spec) -> string {
 		return fmt.aprintf("(forall (%s) (=> (and%s) %s))", strings.to_string(vars), strings.to_string(ranges), body)
 	}
 	return fmt.aprintf("(exists (%s) (and%s %s))", strings.to_string(vars), strings.to_string(ranges), body)
+}
+
+// Notes that an element at `offset + index` is read, if exactly one variable of a quantifier is in the index, once.
+note_use :: proc(p: ^Prover, offset: string, index: ^ast.Expr) {
+	if p.uses == nil {
+		return
+	}
+	found := Linear{p = p, at = -1}
+	if !is_linear(&found, index, 1) || found.at < 0 {
+		return
+	}
+	uses, val := p.uses, p.names[found.at].val
+	p.uses = nil
+	p.names[found.at].val = math_int(p, "0")
+	rest := val_of(p, index).term
+	p.names[found.at].val = val
+	p.uses = uses
+	base := offset == "0" ? rest : fmt.aprintf("(+ %s %s)", offset, rest)
+	for name in p.bound {
+		if strings.contains(base, name) {
+			return
+		}
+	}
+	use := Bound_Use{p.names[found.at].name, found.sign, base}
+	for other in uses {
+		if other == use {
+			return
+		}
+	}
+	append(uses, use)
+}
+
+@(private = "file")
+Linear :: struct {
+	p:    ^Prover,
+	at:   int, // of the variable, in `names`
+	sign: int,
+}
+
+// False if a variable of a quantifier stands in it twice, or under anything but plus and minus.
+@(private = "file")
+is_linear :: proc(l: ^Linear, e: ^ast.Expr, sign: int) -> bool {
+	#partial switch n in ast.unparen_expr(e).derived {
+	case ^ast.Ident:
+		#reverse for name, i in l.p.names {
+			if name.name != n.name {
+				continue
+			}
+			if name.entity != -1 || !slice.contains(l.p.bound[:], name.val.term) {
+				return true
+			}
+			if l.at >= 0 {
+				return false
+			}
+			l.at, l.sign = i, sign
+			return true
+		}
+		return true
+	case ^ast.Binary_Expr:
+		#partial switch n.op.kind {
+		case .Add:
+			return is_linear(l, n.left, sign) && is_linear(l, n.right, sign)
+		case .Sub:
+			return is_linear(l, n.left, sign) && is_linear(l, n.right, -sign)
+		}
+	}
+	inside := Linear{p = l.p, at = -1}
+	return !speaks_of_bound(&inside, e)
+}
+
+@(private = "file")
+speaks_of_bound :: proc(l: ^Linear, e: ^ast.Expr) -> bool {
+	visit := ast.Visitor {
+		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			if node == nil {
+				return nil
+			}
+			l := (^Linear)(v.data)
+			if ident, ok := node.derived.(^ast.Ident); ok {
+				for name in l.p.names {
+					if name.name == ident.name && slice.contains(l.p.bound[:], name.val.term) {
+						l.at = 0
+					}
+				}
+			}
+			return v
+		},
+		data = l,
+	}
+	ast.walk(&visit, e)
+	return l.at >= 0
 }
 
 // A call in a contract. The compiler has not seen it, so its name is all there is.

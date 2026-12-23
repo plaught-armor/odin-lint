@@ -107,7 +107,7 @@ ask :: proc(p: ^Prover, q: Question, goal: string) {
 	if q.asked {
 		id := len(p.questions)
 		write(p, "(push 1)")
-		write(p, "(set-option :timeout %d)", q.kind == .Guess ? GUESS_MILLISECONDS : SOLVER_MILLISECONDS)
+		write(p, "(set-option :timeout %d)", q.kind == .Guess || q.kind == .Sane ? GUESS_MILLISECONDS : SOLVER_MILLISECONDS)
 		write(p, "(assert %s)", p.state.pc)
 		write(p, q.kind == .Sane ? "(assert %s)" : "(assert (not %s))", goal)
 		write(p, "(echo \"#%d\")\n(check-sat)", id)
