@@ -67,6 +67,9 @@ project caller
 printf 'package a\n\nuse :: proc() -> int {\n\treturn old(5)\n}\n' >"$work/caller/b.odin"
 expect "compile error in another file" block "b.odin:4:" "$work/caller/a.odin"
 
+expect "help comes with a compile error" block "help: b.odin:4: old :: proc() -> int" "$work/caller/a.odin"
+ODIN_LINT="$work/none" expect "compile error without the checker" block "b.odin:4:" "$work/caller/a.odin"
+
 project coll
 mkdir -p "$work/coll/lib/thing"
 printf 'package thing\n\nX :: 1\n' >"$work/coll/lib/thing/thing.odin"

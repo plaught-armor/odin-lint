@@ -4,6 +4,7 @@ odin-lint: checks for bugs the Odin compiler accepts.
 	odin-lint SEMANTICS_FILE [-json] [-rules:a,b]
 	odin-lint SEMANTICS_FILE -strict [-json]                          (see strict.odin)
 	odin-lint SEMANTICS_FILE -checked:OUT [-collection:NAME=DIR ...]   (see checked.odin)
+	odin-lint -explain [FILE] [-collection:NAME=DIR ...]              (see explain.odin)
 
 SEMANTICS_FILE is what `odin check -export-semantics:json -export-semantics-file:F` wrote. It says which
 declaration each name refers to, so no rule here has to guess. `lint.sh` runs both steps.
@@ -39,11 +40,14 @@ main :: proc() {
 	only: []string
 	strict: bool
 	checked_out: string
+	explaining: bool
 	collections: map[string]string
 	for arg in os.args[1:] {
 		switch {
 		case arg == "-json":
 			as_json = true
+		case arg == "-explain":
+			explaining = true
 		case arg == "-strict":
 			strict = true
 		case strings.has_prefix(arg, "-rules:"):
@@ -63,6 +67,21 @@ main :: proc() {
 		case:
 			path = arg
 		}
+	}
+	if explaining {
+		output: []u8
+		err: os.Error
+		if path == "" {
+			output, err = os.read_entire_file(os.stdin, context.allocator)
+		} else {
+			output, err = os.read_entire_file(path, context.allocator)
+		}
+		if err != nil {
+			fail("cannot read the compiler's output", err)
+		}
+		x := explain(string(output), collections)
+		print_helps(&x)
+		return
 	}
 	if path == "" {
 		fail("usage: odin-lint SEMANTICS_FILE [-json] [-rules:a,b]")

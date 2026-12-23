@@ -10,6 +10,7 @@ correct, so the score below shows how far this gets and what is still missed.
 | Path | What it does |
 |---|---|
 | `integrations/claude-code/odin-check.sh` | Claude Code hook. Checks the package after every `.odin` edit and hands failures back to the model. |
+| `integrations/claude-code/odin-explain.sh` | Claude Code hook. Adds help to Odin errors in the output of a shell command. |
 | `check/` | The checker itself, `odin-lint`: bugs the compiler accepts. Built by `build.sh`, run on a package by `lint.sh PATH`. |
 | `checked.sh` | Builds, runs or tests a package with arithmetic that panics when the result does not fit. |
 | `rules/odin.md` | Rules for what the compiler cannot see. Loads when an `.odin` file is read. |
@@ -18,7 +19,8 @@ correct, so the score below shows how far this gets and what is still missed.
 | `tests/bugs/` | One small program per kind of bug, each marked with the tool that catches it. |
 | `tests/bugs.sh` | Runs them all and fails if any mark is wrong. `--check-only` builds nothing. |
 | `tests/checked.sh` | Tests `checked.sh` on the package in `tests/checked/`. |
-| `tests/hook.sh` | Tests the hook. |
+| `tests/explain/` | Broken code and the help each line must get. `tests/explain.sh` runs it. |
+| `tests/hook.sh`, `tests/explain_hook.sh` | Test the hooks. |
 
 ## Score
 
@@ -135,6 +137,27 @@ need no mark: a factor or term that takes up more than half the bits of its unsi
 Operations whose type the checker cannot tell are left alone, and the count is printed. Packages that came with the
 compiler are used as they are, and so is their arithmetic.
 
+## Help with compile errors
+
+Odin has too little public code for a model to know its library by heart, so it guesses names from Go or Rust and
+then searches for the right one. `odin-lint -explain` reads the compiler's errors and adds what they leave out:
+
+```
+$ odin check game 2>&1 | odin-lint -explain
+help: game.odin:12: there is no testing.errorf; use, from "core:testing": expectf :: proc(t: ^T, ok: bool, ...
+help: game.odin:20: add `import "core:slice"`
+help: game.odin:31: hurt is not a field; Odin has no methods, so call enemy_hurt :: proc(e: ^Enemy, by: int)
+help: game.odin:40,44: follows from another error, fix that one first
+```
+
+Everything it names is looked up in the source, so it exists in the version in use. It reads the plain output and that of
+`-json-errors`, from a file or from standard input. Collections come from `ols.json` or `-collection:NAME=DIR`.
+
+To measure it, real code was broken in five ways that AI sessions break it (a wrong field, a wrong name, an argument left
+out, a missing import, a method call). Of 553 broken programs, the compiler's own message held the answer for 205, and
+the message with this help for 528. The breaks were made by a script, so this shows how often the answer is there, not
+how much faster a model gets to working code.
+
 ## Install
 
 Needs `odin`, `jq` and `git`. Run `./build.sh` first: without the checker, the hook does
@@ -153,6 +176,18 @@ Then add this to `hooks.PostToolUse` in `~/.claude/settings.json`:
   "matcher": "Edit|Write",
   "hooks": [
     {"type": "command", "command": "bash \"$HOME/.claude/hooks/odin-check.sh\"", "timeout": 45}
+  ]
+}
+```
+
+For help with errors from shell commands, link `odin-explain.sh` the same way and add this to both
+`hooks.PostToolUse` and `hooks.PostToolUseFailure`, as a failed command only reaches the second:
+
+```json
+{
+  "matcher": "Bash",
+  "hooks": [
+    {"type": "command", "command": "bash \"$HOME/.claude/hooks/odin-explain.sh\"", "timeout": 15}
   ]
 }
 ```

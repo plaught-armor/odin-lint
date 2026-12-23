@@ -77,6 +77,16 @@ while [ "$dir" != / ]; do
 done
 
 target="$pkg"
+lint="${ODIN_LINT:-$(dirname "$(realpath "$0")")/../../build/odin-lint}"
+
+# helps prints what the compiler left out of the errors in `out`, such as the signature that a call got wrong.
+# It only adds to a report, so any trouble here leaves the report as it is.
+helps() {
+	[ -x "$lint" ] || return 0
+	local text
+	text="$(timeout 10 "$lint" -explain <<<"$out" 2>/dev/null)" && [ -n "$text" ] && printf '\n%s' "$text"
+	return 0
+}
 
 # check FLAGS... sets out to the compiler's JSON, or to "" when the check passed.
 check() {
@@ -111,7 +121,7 @@ if [ -n "$out" ]; then
 	grep -q 'Unknown library collection' <<<"$out" &&
 		note "a collection is missing from ols.json: $(show '.msgs | join(" ") | contains("Unknown library collection")' | head -1)"
 	found="$(show '$root == "" or (.pos.file | startswith($root) | not)')"
-	[ -n "$found" ] && block "$found"
+	[ -n "$found" ] && block "$found$(helps)"
 	note "Odin's own packages do not compile: $(show true | head -1)"
 fi
 
@@ -144,7 +154,6 @@ if [ -n "$out" ]; then
 fi
 
 # --- pass 3: odin-lint, changed lines only ---
-lint="${ODIN_LINT:-$(dirname "$(realpath "$0")")/../../build/odin-lint}"
 [ -x "$lint" ] || note "odin-lint is not built, run its build.sh"
 out="$(timeout "${ODIN_CHECK_TIMEOUT:-20}" "$lint" "$semantics" -json 2>&1)"
 rc=$?
