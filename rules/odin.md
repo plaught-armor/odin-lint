@@ -46,8 +46,10 @@ memory.
 
 - Integer overflow wraps in silence. Where a value comes from input or grows, check
   the range before the arithmetic. (`integer_overflow`)
+- Where wrapping is meant, say so with `// wraps: reason` on the line or above the
+  procedure. `checked.sh` in odin-lint panics on the rest.
 - A cast to a smaller integer drops bits in silence. Assert the range first.
-  (`narrowing_cast`)
+  To take the low bits, mask first: `u8(n & 0xFF)`. (`narrowing_cast`)
 
 ## Contracts
 
@@ -66,4 +68,5 @@ memory.
 
 Run the project's tests with `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true`. Without it
 a leaking test still passes. For code that frees memory or shares it between threads,
-also run them with `-sanitize:address`, then `-sanitize:thread`.
+also run them with `-sanitize:address`, then `-sanitize:thread`. For code that does
+integer arithmetic on sizes, ids or input, also run odin-lint's `checked.sh test DIR`.

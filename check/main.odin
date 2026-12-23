@@ -2,6 +2,7 @@
 odin-lint: checks for bugs the Odin compiler accepts.
 
 	odin-lint SEMANTICS_FILE [-json] [-rules:a,b]
+	odin-lint SEMANTICS_FILE -checked:OUT [-collection:NAME=DIR ...]   (see checked.odin)
 
 SEMANTICS_FILE is what `odin check -export-semantics:json -export-semantics-file:F` wrote. It says which
 declaration each name refers to, so no rule here has to guess. `lint.sh` runs both steps.
@@ -35,6 +36,8 @@ main :: proc() {
 	path: string
 	as_json: bool
 	only: []string
+	checked_out: string
+	collections: map[string]string
 	for arg in os.args[1:] {
 		switch {
 		case arg == "-json":
@@ -46,6 +49,11 @@ main :: proc() {
 					fail("no such rule:", name)
 				}
 			}
+		case strings.has_prefix(arg, "-checked:"):
+			checked_out = arg[len("-checked:"):]
+		case strings.has_prefix(arg, "-collection:"):
+			name, _, dir := strings.partition(arg[len("-collection:"):], "=")
+			collections[name] = dir
 		case strings.has_prefix(arg, "-") || path != "":
 			fail("unexpected argument:", arg)
 		case:
@@ -63,6 +71,25 @@ main :: proc() {
 	sem: tf.Semantics
 	if err := tf.unmarshal_semantics(data, &sem, context.allocator); err != nil {
 		fail("cannot decode", path, err)
+	}
+
+	if checked_out != "" {
+		packages: map[string]bool
+		done, unknown: int
+		for &exported in sem.exported {
+			c, ok := load_file(&sem, &exported)
+			if !ok {
+				fail("cannot parse", sem.files[exported.file])
+			}
+			more_done, more_unknown := write_checked(&c, checked_out, collections, &packages)
+			done += more_done
+			unknown += more_unknown
+		}
+		for dir in packages {
+			fmt.println(dir)
+		}
+		fmt.eprintfln("checked: %d operations, %d left alone as their type is not known", done, unknown)
+		return
 	}
 
 	findings: [dynamic]Finding

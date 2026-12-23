@@ -13,6 +13,7 @@
 #   run    a debug build stops by itself (bounds check, nil, bad union, abort)
 #   asan   -sanitize:address, leaks included
 #   tsan   -sanitize:thread
+#   checked  checked.sh, where arithmetic that does not fit panics
 #   none   nothing notices
 #
 # --check-only stops after lint and builds nothing.
@@ -36,6 +37,18 @@ built() {
 	local file=$1 exe="$work/$2"
 	shift 2
 	if ! timeout 60 "$ODIN" build "$file" -file -debug -thread-count:2 -out:"$exe" "$@" >"$exe.log" 2>&1; then
+		echo "BUILD FAILED: $exe.log" >&2
+		return 1
+	fi
+	! timeout 20 "$exe" >>"$exe.log" 2>&1
+}
+
+# overflows FILE NAME builds and runs a copy of FILE, as a package of its own, with checked.sh.
+overflows() {
+	local exe="$work/$2"
+	mkdir -p "$exe.d"
+	cp "$1" "$exe.d/"
+	if ! timeout 60 "$repo/checked.sh" build "$exe.d" -thread-count:2 -out:"$exe" >"$exe.log" 2>&1; then
 		echo "BUILD FAILED: $exe.log" >&2
 		return 1
 	fi
@@ -67,6 +80,8 @@ tier() {
 		echo asan
 	elif built "$file" "$name.tsan" -sanitize:thread; then
 		echo tsan
+	elif overflows "$file" "$name.checked"; then
+		echo checked
 	else
 		echo none
 	fi
@@ -85,11 +100,11 @@ one() {
 	elif [ -n "$says" ] && ! grep -qF -- "$says" "$work/$name.$got.log"; then
 		mark=WRONG
 	fi
-	printf '%-6s %-6s %-5s %s\n' "$got" "$want" "$mark" "$name"
+	printf '%-7s %-7s %-5s %s\n' "$got" "$want" "$mark" "$name"
 }
-export -f built linted tier one
+export -f built overflows linted tier one
 
-printf '%-6s %-6s\n' got want
+printf '%-7s %-7s\n' got want
 if [ $# -gt 0 ]; then
 	cases=("${@/%/.odin}")
 	cases=("${cases[@]/#/$repo/tests/bugs/}")

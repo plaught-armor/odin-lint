@@ -11,10 +11,12 @@ correct, so the score below shows how far this gets and what is still missed.
 |---|---|
 | `integrations/claude-code/odin-check.sh` | Claude Code hook. Checks the package after every `.odin` edit and hands failures back to the model. |
 | `check/` | The checker itself, `odin-lint`: bugs the compiler accepts. Built by `build.sh`, run on a package by `lint.sh PATH`. |
+| `checked.sh` | Builds, runs or tests a package with arithmetic that panics when the result does not fit. |
 | `rules/odin.md` | Rules for what the compiler cannot see. Loads when an `.odin` file is read. |
 | `tests/rules/` | Per checker rule, code it must report (marked `// want`) and code it must not. `tests/rules.sh` runs them. |
 | `tests/bugs/` | One small program per kind of bug, each marked with the tool that catches it. |
 | `tests/bugs.sh` | Runs them all and fails if any mark is wrong. `--check-only` builds nothing. |
+| `tests/checked.sh` | Tests `checked.sh` on the package in `tests/checked/`. |
 | `tests/hook.sh` | Tests the hook. |
 
 ## Score
@@ -27,9 +29,9 @@ The first tool that notices each of the 20 bugs in `tests/bugs/`:
 | `vet` | every edit | 4 |
 | `lint` | every edit | 8 |
 | `run`: the program stops by itself | when a test reaches the bug | 3 |
-| nothing | never | 2: `integer_overflow`, `narrowing_cast` |
+| `checked`: `checked.sh` | when a test run through it reaches the bug | 2: `integer_overflow`, `narrowing_cast` |
 
-So 15 of 20 are stopped at the edit. These are the simplest form of each bug; a harder
+So 15 of 20 are stopped at the edit, and the other 5 when a test reaches them. These are the simplest form of each bug; a harder
 form can get past.
 
 ## The checker
@@ -56,6 +58,27 @@ A rule for narrowing casts was written and left out (2026-12-22): it found its p
 289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
 
 To accept a line it reports, put `// lint:ignore RULE: reason` above it.
+
+## Overflow
+
+Odin wraps integers in silence and has no flag to stop it. `checked.sh` runs `odin` on a copy of the package, and of the
+packages it imports from outside the compiler, in which `+`, `-`, `*` and casts to integers panic when the result does not
+fit:
+
+```sh
+./checked.sh test ~/game/net -collection:wire=$HOME/wire
+# /home/me/game/net/ring.odin(107) Overflow: 65517 + 64 does not fit in u16
+```
+
+Rust debug builds do this for arithmetic. For casts this goes further than Rust: a cast panics when a signed integer does
+not fit a smaller type, or a float does not fit at all. Casts from an unsigned integer, or to a type of the same size or
+larger, are how code takes bits, and pass.
+
+Say that wrapping is meant with `// wraps: reason`, on the line or in the comment above the procedure. Two kinds of hashing
+need no mark: a factor or term that takes up more than half the bits of its unsigned type, and products joined with `~`.
+
+Operations whose type the checker cannot tell are left alone, and the count is printed. Packages that came with the
+compiler are used as they are, and so is their arithmetic.
 
 ## Install
 
@@ -92,5 +115,7 @@ odin test pkg -vet -vet-style -vet-semicolon -vet-tabs -vet-nil-deref \
 	-vet-uninitialized -vet-atomic-access -vet-using-param -warnings-as-errors \
 	-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 ```
+
+Run the tests through `checked.sh test` as well; it needs neither the `-vet` flags nor a change to the project.
 
 These flags need an Odin from December 2026 or later.

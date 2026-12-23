@@ -1,4 +1,5 @@
-// caught: none
+// caught: checked
+// says: 255 + 1 does not fit in u8
 // Wraps a u8 past 255.
 package bug
 

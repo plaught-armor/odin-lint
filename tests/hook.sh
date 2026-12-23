@@ -6,8 +6,8 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 hook="${HOOK:-$repo/integrations/claude-code/odin-check.sh}"
 work="$repo/build/hook"
-rm -rf "$work"
 mkdir -p "$work"
+work="$(mktemp -d "$work/run.XXXXXX")" # git-ignored, and a few small files a run
 failed=0
 
 # expect NAME WANT TEXT FILE: WANT is silent, block or note; TEXT must be in the output.

@@ -1,4 +1,5 @@
-// caught: none
+// caught: checked
+// says: 300 does not fit in u8
 // Casts an int to u8 and loses its high bits.
 package bug
 

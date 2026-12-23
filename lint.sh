@@ -9,9 +9,12 @@ bin="${ODIN_LINT:-$here/build/odin-lint}"
 [ -x "$bin" ] || { echo "lint.sh: $bin is missing, run ./build.sh" >&2; exit 2; }
 target="$1"; shift
 [ -f "$target" ] && set -- -file "$@"
-sem="$(mktemp --suffix=.json)"
-trap 'rm -f "$sem"' EXIT
-rm -f "$sem"
+# One of 16 files that are reused, so nothing has to be deleted. The lock keeps two runs from sharing one.
+slot="${XDG_CACHE_HOME:-$HOME/.cache}/odin-lint/semantics-$(($(cksum <<<"$target" | cut -d' ' -f1) % 16))"
+mkdir -p "$(dirname "$slot")"
+if command -v flock >/dev/null; then exec 9>"$slot.lock"; flock 9; fi
+sem="$slot.json"
+: >"$sem" # odin leaves an old file in place when it cannot write a new one
 said="$("${ODIN:-odin}" check "$target" -no-entry-point -thread-count:4 -max-error-count:500 \
 	-export-semantics:json -export-semantics-file:"$sem" "$@" 2>&1)" || { echo "$said" >&2; exit 2; }
 "$bin" "$sem" ${LINT_ARGS:-}

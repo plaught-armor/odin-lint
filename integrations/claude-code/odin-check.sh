@@ -116,9 +116,12 @@ if [ -n "$out" ]; then
 fi
 
 # --- pass 2: strict vet, changed lines only ---
-semantics="$(mktemp --suffix=.json)"
-trap 'rm -f "$semantics"' EXIT
-rm -f "$semantics" # odin leaves an old file in place when it cannot write a new one
+# One of 16 files that are reused, so nothing has to be deleted. The lock keeps two runs from sharing one.
+slot="${XDG_CACHE_HOME:-$HOME/.cache}/odin-lint/semantics-$(($(cksum <<<"$file" | cut -d' ' -f1) % 16))"
+mkdir -p "$(dirname "$slot")"
+if command -v flock >/dev/null; then exec 9>"$slot.lock"; flock 9; fi
+semantics="$slot.json"
+: >"$semantics" # odin leaves an old file in place when it cannot write a new one
 check "${STRICT[@]}" -export-semantics:json -export-semantics-file:"$semantics" -export-semantics-for:"$file"
 
 changed=null
