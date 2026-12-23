@@ -1022,7 +1022,10 @@ shift_val :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^ast.No
 	if a.whole && b.whole && b.value >= 0 && b.value < 64 && abs(a.value) < 1 << 62 {
 		return int_val(op == .Shl ? a.value << uint(b.value) : a.value >> uint(b.value), a.type)
 	}
-	by := b.whole ? power_text(uint(clamp(b.value, 0, 128))) : fmt.aprintf("(pow2 %s)", b.term)
+	if !b.whole && a.type.kind != .Int {
+		return refuse_proof(p, node, "the prover needs to know the type of what is shifted in `%s`", short_text(p, node))
+	}
+	by := b.whole ? power_text(uint(clamp(b.value, 0, 128))) : fmt.aprintf("(pow2_%d %s)", a.type.bits, b.term)
 	if op == .Shr {
 		return {term = name_term(p, "Int", fmt.aprintf("(div %s %s)", a.term, by), "shifted"), type = a.type}
 	}

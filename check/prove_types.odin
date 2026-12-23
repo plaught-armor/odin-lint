@@ -70,6 +70,9 @@ ptypes_init :: proc(t: ^PTypes, sem: ^tf.Semantics) {
 		t.names[e.name] = text
 	}
 	strings.write_string(&t.declared, PROVE_PRELUDE)
+	for bits in ([]uint{8, 16, 32, 64, 128}) {
+		declare_powers(&t.declared, bits)
+	}
 	add :: proc(t: ^PTypes, type: PType) {
 		t.known[type.name] = new_clone(type)
 	}
@@ -267,6 +270,20 @@ power_text :: proc(n: uint, form := "%s") -> string {
 		return fmt.aprintf(form, "340282366920938463463374607431768211456")
 	}
 	return fmt.aprintf(form, fmt.aprint(u128(1) << n))
+}
+
+// 2 to the power of n, for shifts of a number of so many bits. From there on a shift leaves nothing, or only the sign.
+@(private = "file")
+declare_powers :: proc(b: ^strings.Builder, bits: uint) {
+	fmt.sbprintf(b, "(define-fun pow2_%d ((n Int)) Int ", bits)
+	for n in 0 ..< bits {
+		fmt.sbprintf(b, "(ite (= n %d) %s ", n, power_text(n))
+	}
+	strings.write_string(b, power_text(bits))
+	for _ in 0 ..< bits {
+		strings.write_byte(b, ')')
+	}
+	strings.write_string(b, ")\n")
 }
 
 power_minus_one :: proc(n: uint) -> string {

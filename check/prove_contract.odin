@@ -147,7 +147,7 @@ read_leading :: proc(all: ^Prove, info: ^PProc, expects: ^[dynamic]Clause) {
 	}
 }
 
-// The invariants of a loop: directly above it, or first in its body.
+// The invariants of a loop: directly above it, or first in its body, if no other loop follows them there.
 loop_clauses :: proc(p: ^Prover, stmt, body: ^ast.Stmt) -> []Clause {
 	lines: [dynamic]int
 	for line := stmt.pos.line - 1; line > 0; line -= 1 {
@@ -156,7 +156,13 @@ loop_clauses :: proc(p: ^Prover, stmt, body: ^ast.Stmt) -> []Clause {
 		}
 		append(&lines, line)
 	}
+	above := len(lines)
+	inner := first_loop(body)
 	for line := body.pos.line + 1; line < body.end.line; line += 1 {
+		if line == inner {
+			resize(&lines, above)
+			break
+		}
 		if _, is_comment := p.all.comments[{p.c, line}]; !is_comment {
 			break
 		}
@@ -176,6 +182,20 @@ loop_clauses :: proc(p: ^Prover, stmt, body: ^ast.Stmt) -> []Clause {
 		append(&clauses, clause)
 	}
 	return clauses[:]
+}
+
+// The line of the loop that a body starts with, 0 if it starts with something else.
+@(private = "file")
+first_loop :: proc(body: ^ast.Stmt) -> int {
+	block, is_block := body.derived.(^ast.Block_Stmt)
+	if !is_block || len(block.stmts) == 0 {
+		return 0
+	}
+	#partial switch _ in block.stmts[0].derived {
+	case ^ast.For_Stmt, ^ast.Range_Stmt, ^ast.Unroll_Range_Stmt:
+		return block.stmts[0].pos.line
+	}
+	return 0
 }
 
 // Reads a condition. Only what Odin does not have is taken apart here.

@@ -306,9 +306,18 @@ next_turn :: proc(p: ^Prover, loop: ^Turning) {
 	p.state.vars[loop.turn] = {term = name_term(p, "Int", term, "turn"), type = turn.type}
 }
 
-// In an invariant the variable of a range is the number whose turn is next. After the last turn that is the end.
+// In an invariant the variable of a range is the number whose turn is next. After the last turn that is the end. Odin
+// does not allow a variable that is used in a comment only, so `index` is the number of turns that are over, unless
+// something else has that name. In a text it is the number of bytes.
 @(private = "file")
 name_position :: proc(p: ^Prover, loop: ^Turning) {
+	taken := false
+	for name in p.names {
+		taken ||= name.name == "index"
+	}
+	if !taken {
+		append(&p.names, PName{name = "index", entity = -1, val = math_int(p, p.state.vars[loop.turn].term)})
+	}
 	ident, _ := loop_ident(loop, loop.kind == .Range ? 0 : 1)
 	if loop.kind != .While && ident != nil {
 		append(&p.names, PName{name = ident.name, entity = -1, val = math_int(p, position(p, loop))})
