@@ -41,8 +41,11 @@ Answer :: enum {
 	Unknown,
 }
 
-SOLVER_MILLISECONDS :: 10_000
-GUESS_MILLISECONDS :: 1_000
+// How far the solver goes for one question, in its own steps, so that a slow or busy computer gives the same answers.
+// One million is about a third of a second. The clock is only for questions that hang.
+STEPS :: 30_000_000
+GUESS_STEPS :: 2_000_000
+MOST_MILLISECONDS :: 60_000
 
 write :: proc(p: ^Prover, format: string, args: ..any) {
 	fmt.sbprintf(&p.out, format, ..args)
@@ -107,7 +110,7 @@ ask :: proc(p: ^Prover, q: Question, goal: string) {
 	if q.asked {
 		id := len(p.questions)
 		write(p, "(push 1)")
-		write(p, "(set-option :timeout %d)", q.kind == .Guess || q.kind == .Sane ? GUESS_MILLISECONDS : SOLVER_MILLISECONDS)
+		write(p, "(set-option :rlimit %d)", q.kind == .Guess || q.kind == .Sane ? GUESS_STEPS : STEPS)
 		write(p, "(assert %s)", p.state.pc)
 		write(p, q.kind == .Sane ? "(assert %s)" : "(assert (not %s))", goal)
 		write(p, "(echo \"#%d\")\n(check-sat)", id)
@@ -327,7 +330,7 @@ start_solver :: proc(all: ^Prove, p: ^Prover, i: int) -> os.Process {
 		fail("cannot write", answer_path(all, i), err)
 	}
 	defer os.close(out)
-	process, start_err := os.process_start({command = {all.solver, "-memory:2048", "-T:120", script}, stdout = out, stderr = out})
+	process, start_err := os.process_start({command = {all.solver, "-memory:2048", "-T:600", fmt.aprintf("-t:%d", MOST_MILLISECONDS), script}, stdout = out, stderr = out})
 	if start_err != nil {
 		fail("cannot start the solver", all.solver, start_err, "(install z3, or set Z3 to its path)")
 	}

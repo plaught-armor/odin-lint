@@ -50,9 +50,18 @@ overlapping :: proc(a, b: []int) {
 // prove
 follow :: proc(p: ^int) -> int {
 	if p == nil {
-		return p^ // want
+		return 0
 	}
-	return 0
+	return p^
+}
+
+// Only one of the two is looked at.
+// prove
+follow_other :: proc(p, q: ^int) -> int {
+	if p == nil && q == nil {
+		return 0
+	}
+	return p^ + 0 * q^ // want
 }
 
 // The loop variable is a copy.
@@ -67,14 +76,15 @@ no_change :: proc(s: []int) {
 
 // ensures: forall k in 0..<len(s): s[k] == 0
 off_by_one :: proc(s: []int) {
-	for i in 1 ..< len(s) { // want
-		// invariant: forall k in 0..<i: s[k] == 0
+	for i in 1 ..< len(s) {
+		// invariant: forall k in 0..<i: s[k] == 0 // want
 		s[i] = 0
 	}
 }
 
 counter: int
 
+// prove
 bump :: proc() {
 	counter += 1 // want
 }
@@ -106,8 +116,8 @@ least :: proc(a, b: f32) -> f32 {
 	return a < b ? a : b // want
 }
 
-// requires: x > 0 && x < 0
-impossible :: proc(x: int) -> int { // want:above
+// requires: x > 0 && x < 0 // want
+impossible :: proc(x: int) -> int {
 	return x
 }
 

@@ -527,7 +527,7 @@ print_all :: proc(provers: []^Prover) {
 			fmt.printfln("%s: SOLVER: %s", where_, p.complaint)
 		}
 		for q in p.questions {
-			if has_failed(q) {
+			if has_failed(q) && !(bad && q.kind == .Sane) {
 				bad = true
 				fmt.printfln("%s: line %d: %s", where_, q.pos.line, failure_text(q))
 			}

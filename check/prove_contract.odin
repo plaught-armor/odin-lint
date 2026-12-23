@@ -92,7 +92,8 @@ clause_of :: proc(all: ^Prove, info: ^PProc, line: int, text: string) -> Clause 
 
 @(private = "file")
 make_clause :: proc(c: ^Check, line: int, text: string) -> (clause: Clause, problem: Maybe(string)) {
-	clause.text = strings.trim_space(text)
+	end := find_top(text, "//")
+	clause.text = strings.trim_space(end < 0 ? text : text[:end])
 	clause.pos = {file = c.file.fullpath, line = line, column = 1}
 	for token in comment_tokens(c, line) {
 		clause.pos = token.pos
