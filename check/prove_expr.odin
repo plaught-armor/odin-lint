@@ -17,7 +17,8 @@ their text, as the compiler has not seen the contract.
 
 val_of :: proc(p: ^Prover, e: ^ast.Expr, want: ^PType = nil) -> Val {
 	if p.refused != "" || p.state.dead || e == nil {
-		return {term = "0", type = want != nil ? want : ptype_of(p.types, "int")}
+		type := want != nil ? want : ptype_of(p.types, "int")
+		return {term = zero_of(type) or_else "0", type = type}
 	}
 	#partial switch n in e.derived {
 	case ^ast.Paren_Expr:
@@ -521,7 +522,7 @@ unary_val :: proc(p: ^Prover, n: ^ast.Unary_Expr, want: ^PType) -> Val {
 		case .Add:
 			return v
 		case .Sub:
-			return in_range(p, v.whole ? int_val(-v.value, v.type) : {term = fmt.aprintf("(- %s)", v.term), type = v.type}, n, "-")
+			return v.whole ? known_int(p, -v.value, v.type, n) : in_range(p, {term = fmt.aprintf("(- %s)", v.term), type = v.type}, n, "-")
 		case .Xor:
 			if v.type.kind == .Int && !v.type.signed {
 				return {term = fmt.aprintf("(- %s %s)", power_minus_one(v.type.bits), v.term), type = v.type}
@@ -585,6 +586,43 @@ in_range :: proc(p: ^Prover, v: Val, node: ^ast.Node, what: string) -> Val {
 	return n
 }
 
+// Whether a known number fits in the integer type.
+@(private = "file")
+number_fits :: proc(value: i128, type: ^PType) -> bool {
+	if !type.signed {
+		return value >= 0 && (type.bits >= 127 || value < 1 << type.bits)
+	}
+	return type.bits >= 128 || value >= -(1 << (type.bits - 1)) && value < 1 << (type.bits - 1)
+}
+
+// What is left of a known number in the low bits of the type.
+@(private = "file")
+cut_number :: proc(value: i128, type: ^PType) -> Val {
+	if number_fits(value, type) {
+		return int_val(value, type)
+	}
+	if type.bits >= 127 {
+		return {term = wrapped(int_text(value), type), type = type}
+	}
+	low := value & (1 << type.bits - 1)
+	if type.signed && low >= 1 << (type.bits - 1) {
+		low -= 1 << type.bits
+	}
+	return int_val(low, type)
+}
+
+// The known result of integer arithmetic, which has to fit as well.
+@(private = "file")
+known_int :: proc(p: ^Prover, value: i128, type: ^PType, node: ^ast.Node) -> Val {
+	if p.spec || type.kind != .Int || number_fits(value, type) {
+		return int_val(value, type)
+	}
+	if !may_wrap(p, node) {
+		must(p, "false", node, "`%s` does not fit in %s", short_text(p, node), type.name)
+	}
+	return cut_number(value, type)
+}
+
 convert :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 	if v.type == type || type == nil || v.type == nil || p.refused != "" {
 		return v
@@ -598,7 +636,7 @@ convert :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 			return refuse_proof(p, node, "the prover does not know nil of the type `%s`", type.name)
 		}
 		return {term = zero, type = type}
-	case type.kind == .Float && v.type.kind == .Untyped_Int && v.whole:
+	case type.kind == .Float && is_whole_type(v.type) && v.whole:
 		return {term = float_term(type, f64(v.value)), type = type}
 	case type.kind == .Float && v.real != nil:
 		return {term = float_term(type, v.real.?), type = type}
@@ -644,6 +682,13 @@ either_val :: proc(p: ^Prover, n: ^ast.Ternary_If_Expr, want: ^PType) -> Val {
 	cond := val_of(p, n.cond)
 	x := eval_if(p, cond.term, n.x, want)
 	y := eval_if(p, negated(cond.term), n.y, want != nil ? want : x.type)
+	if cond.term == "true" || cond.term == "false" {
+		v := cond.term == "true" ? x : y
+		if want == nil && is_untyped(v) && !p.spec {
+			return refuse_proof(p, n, "the prover does not know the type of `%s`", short_text(p, n))
+		}
+		return want != nil ? convert(p, v, want, n) : v
+	}
 	x, y = same_type(p, x, y, n)
 	if want != nil && (x.whole || x.real != nil) {
 		x, y = convert(p, x, want, n), convert(p, y, want, n)
@@ -688,7 +733,13 @@ binary_val :: proc(p: ^Prover, n: ^ast.Binary_Expr, want: ^PType) -> Val {
 	case .Cmp_And, .Cmp_Or:
 		a := val_of(p, n.left)
 		both := n.op.kind == .Cmp_And
+		if a.term == (both ? "false" : "true") {
+			return {term = a.term, type = bool_type}
+		}
 		b := eval_if(p, both ? a.term : negated(a.term), n.right, nil)
+		if b.type.kind != .Bool {
+			b.term = "false" // the right side never comes to an end
+		}
 		return {term = name_term(p, "Bool", fmt.aprintf("(%s %s %s)", both ? "and" : "or", a.term, b.term), "cond"), type = bool_type}
 	case .Shl, .Shr:
 		return shift_val(p, n.op.kind, val_of(p, n.left, want), val_of(p, n.right), n)
@@ -875,7 +926,7 @@ int_arith :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^ast.No
 	}
 	if a.whole && b.whole {
 		if value, ok := fold(op, a.value, b.value); ok {
-			return int_val(value, type)
+			return known_int(p, value, type, node)
 		}
 	}
 	x, y := a.term, b.term
@@ -1020,7 +1071,8 @@ shift_val :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^ast.No
 		return refuse_proof(p, node, "the prover does not know the shift `%s`", short_text(p, node))
 	}
 	if a.whole && b.whole && b.value >= 0 && b.value < 64 && abs(a.value) < 1 << 62 {
-		return int_val(op == .Shl ? a.value << uint(b.value) : a.value >> uint(b.value), a.type)
+		value := op == .Shl ? a.value << uint(b.value) : a.value >> uint(b.value)
+		return a.type.kind == .Int ? cut_number(value, a.type) : int_val(value, a.type)
 	}
 	if !b.whole && a.type.kind != .Int {
 		return refuse_proof(p, node, "the prover needs to know the type of what is shifted in `%s`", short_text(p, node))
@@ -1049,12 +1101,13 @@ cast_val :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 		if from.kind == .Bool {
 			return {term = fmt.aprintf("(ite %s 1 0)", v.term), type = type}
 		}
-		if from.kind != .Int && from.kind != .Untyped_Int && from.kind != .Enum || v.whole || p.spec {
+		if from.kind != .Int && from.kind != .Untyped_Int && from.kind != .Enum || v.type.kind == .Untyped_Int || p.spec {
 			return convert(p, v, type, node)
 		}
 		return int_to_int(p, v, type, node)
 	case .Float:
-		if v.whole || v.real != nil {
+		// Known numbers above this would be rounded twice.
+		if v.whole && (abs(v.value) <= 1 << 53 || from.kind == .Untyped_Int) || v.real != nil {
 			return convert(p, v, type, node)
 		}
 		if from.kind == .Float {
@@ -1082,6 +1135,9 @@ int_to_int :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 	from := v.type
 	n := v
 	n.type = type
+	if v.whole && type.kind == .Int {
+		return !from.signed && from.kind == .Int ? cut_number(v.value, type) : known_int(p, v.value, type, node)
+	}
 	if type.kind == .Enum {
 		must(p, in_type(type, v.term, "0"), node, "`%s` may be no member of %s", short_text(p, node), type.name)
 		return n
@@ -1104,7 +1160,15 @@ int_to_int :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 int_to_float :: proc(p: ^Prover, v: Val, type: ^PType) -> Val {
 	n := Val{term = name_term(p, type.sort, fmt.aprintf("(to_f%d %s)", type.bits, v.term), "float"), type = type}
 	zero := zero_of(type) or_else ""
-	fact(p, fmt.aprintf("(not (or (fp.isNaN %s) (fp.isInfinite %s)))", n.term, n.term))
+	fact(p, fmt.aprintf("(not (fp.isNaN %s))", n.term))
+	switch type.bits { // Large numbers are rounded to infinity.
+	case 16:
+		fact(p, fmt.aprintf("(=> (<= (- 65504) %s 65504) (not (fp.isInfinite %s)))", v.term, n.term))
+	case 32:
+		fact(p, fmt.aprintf("(=> (< %s %s) (not (fp.isInfinite %s)))", v.term, power_text(127), n.term))
+	case:
+		fact(p, fmt.aprintf("(not (fp.isInfinite %s))", n.term))
+	}
 	fact(p, fmt.aprintf("(= (<= 0 %s) (fp.geq %s %s))", v.term, n.term, zero))
 	fact(p, fmt.aprintf("(= (= 0 %s) (fp.isZero %s))", v.term, n.term))
 	for limit in ([]f64{1, 255, 65535, 4294967295, 9223372036854775807}) {
