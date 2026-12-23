@@ -52,6 +52,9 @@ condition, procedures that may run with another `context.allocator`, and `main`.
 by another package is not seen, so code meant for an arena can be reported.
 `freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
 made stale. Every rule sees one file at a time.
+A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but
+289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
+
 To accept a line it reports, put `// lint:ignore RULE: reason` above it.
 
 ## Install
