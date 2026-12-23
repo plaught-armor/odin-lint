@@ -3,6 +3,7 @@ odin-lint: checks for bugs the Odin compiler accepts.
 
 	odin-lint SEMANTICS_FILE [-json] [-rules:a,b]
 	odin-lint SEMANTICS_FILE -strict [-json]                          (see strict.odin)
+	odin-lint SEMANTICS_FILE -prove [-json]                           (see prove.odin, needs z3)
 	odin-lint SEMANTICS_FILE -checked:OUT [-collection:NAME=DIR ...]   (see checked.odin)
 	odin-lint -explain [FILE] [-collection:NAME=DIR ...]              (see explain.odin)
 
@@ -39,6 +40,7 @@ main :: proc() {
 	as_json: bool
 	only: []string
 	strict: bool
+	prove, prove_everything: bool
 	checked_out: string
 	explaining: bool
 	collections: map[string]string
@@ -50,6 +52,10 @@ main :: proc() {
 			explaining = true
 		case arg == "-strict":
 			strict = true
+		case arg == "-prove":
+			prove = true
+		case arg == "-prove:all":
+			prove, prove_everything = true, true
 		case strings.has_prefix(arg, "-rules:"):
 			only = strings.split(arg[len("-rules:"):], ",")
 			for name in only {
@@ -119,8 +125,11 @@ main :: proc() {
 	if strict {
 		append(&findings, ..run_strict(&sem))
 	}
+	if prove {
+		append(&findings, ..run_prove(&sem, fmt.aprintf("%s.prove", strings.trim_suffix(path, ".json")), prove_everything))
+	}
 	for &exported in sem.exported {
-		if strict {
+		if strict || prove {
 			break
 		}
 		c, ok := load_file(&sem, &exported)

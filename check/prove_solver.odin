@@ -1,0 +1,335 @@
+package odin_lint
+
+import "core:fmt"
+import "core:odin/ast"
+import "core:odin/tokenizer"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+
+/*
+What is asked of the solver, and how its answers are read.
+
+Every procedure becomes one script for z3. A question is "can this go wrong here?", asked with everything known at that
+place. "unsat" means it cannot; "sat" comes with the values for which it can. After its question a condition is taken
+as given, since a run that gets further has passed it.
+*/
+
+Question_Kind :: enum {
+	Safety, // the program must not do this
+	Contract, // written by the author
+	Guess, // about a loop, made by the prover; a wrong one is dropped without a word
+	Sane, // the requirements can hold at all
+}
+
+Question :: struct {
+	kind:    Question_Kind,
+	c:       ^Check,
+	pos:     tokenizer.Pos,
+	text:    string,
+	key:     string, // of a guess
+	shows:   []string, // the names whose values are asked for
+	asked:   bool,
+	answer:  Answer,
+	example: string,
+}
+
+Answer :: enum {
+	None, // the solver did not come to it
+	Proved,
+	Refuted,
+	Unknown,
+}
+
+SOLVER_MILLISECONDS :: 10_000
+GUESS_MILLISECONDS :: 1_000
+
+write :: proc(p: ^Prover, format: string, args: ..any) {
+	fmt.sbprintf(&p.out, format, ..args)
+	strings.write_byte(&p.out, '\n')
+}
+
+fresh_name :: proc(p: ^Prover, hint: string) -> string {
+	p.count += 1
+	return smt_name("", fmt.aprintf("%s!%d", hint, p.count))
+}
+
+// A short name for a long term, so that scripts do not explode.
+name_term :: proc(p: ^Prover, sort, term: string, hint := "t") -> string {
+	if len(term) < 24 || len(p.bound) > 0 {
+		return term
+	}
+	name := fresh_name(p, hint)
+	write(p, "(define-fun %s () %s %s)", name, sort, term)
+	return name
+}
+
+unknown_term :: proc(p: ^Prover, sort, hint: string) -> string {
+	if len(p.bound) > 0 {
+		// It would have to be another value for each value of the quantifier's variable.
+		refuse_proof(p, nil, "the prover cannot use this under a quantifier")
+	}
+	name := fresh_name(p, hint)
+	write(p, "(declare-const %s %s)", name, sort)
+	return name
+}
+
+// Something that holds on this path. Under a quantifier it holds of every value of its variable.
+fact :: proc(p: ^Prover, term: string) {
+	if term == "" || term == "true" || p.state.dead {
+		return
+	}
+	whole := term
+	if len(p.bound) > 0 {
+		b := strings.builder_make()
+		strings.write_string(&b, "(forall (")
+		for name in p.bound {
+			fmt.sbprintf(&b, "(%s Int)", name)
+		}
+		fmt.sbprintf(&b, ") %s)", term)
+		whole = strings.to_string(b)
+	}
+	if p.state.pc != "true" {
+		whole = fmt.aprintf("(=> %s %s)", p.state.pc, whole)
+	}
+	if whole not_in p.facts {
+		p.facts[whole] = true
+		write(p, "(assert %s)", whole)
+	}
+}
+
+ask :: proc(p: ^Prover, q: Question, goal: string) {
+	if p.state.dead || p.refused != "" {
+		return
+	}
+	q := q
+	q.asked = (q.kind == .Guess) == p.guessing
+	if q.asked {
+		id := len(p.questions)
+		write(p, "(push 1)")
+		write(p, "(set-option :timeout %d)", q.kind == .Guess ? GUESS_MILLISECONDS : SOLVER_MILLISECONDS)
+		write(p, "(assert %s)", p.state.pc)
+		write(p, q.kind == .Sane ? "(assert %s)" : "(assert (not %s))", goal)
+		write(p, "(echo \"#%d\")\n(check-sat)", id)
+		if q.kind == .Safety || q.kind == .Contract {
+			q.shows = write_shows(p)
+		}
+		write(p, "(echo \"#end\")\n(pop 1)")
+		append(&p.questions, q)
+	}
+	if q.kind != .Sane {
+		fact(p, goal)
+	}
+}
+
+// The program is wrong if `goal` does not hold here.
+must :: proc(p: ^Prover, goal: string, node: ^ast.Node, format: string, args: ..any) {
+	if p.spec || p.quiet || goal == "true" {
+		return // a contract is mathematics: nothing in it can go wrong
+	}
+	text := fmt.aprintf(format, ..args)
+	ask(p, question(p, .Safety, node.pos, text), goal)
+}
+
+// A question about the code at `pos`. In a procedure that is run in place of a call, it is reported at the call.
+question :: proc(p: ^Prover, kind: Question_Kind, pos: tokenizer.Pos, text: string) -> Question {
+	if len(p.inlined) == 0 {
+		return {kind = kind, c = p.c, pos = pos, text = text}
+	}
+	first, last := p.inlined[0], p.inlined[len(p.inlined) - 1]
+	return {
+		kind = kind, c = first.c, pos = first.pos,
+		text = fmt.aprintf("%s (in `%s`, line %d)", text, last.name, pos.line),
+	}
+}
+
+MOST_SHOWN :: 12
+
+@(private = "file")
+write_shows :: proc(p: ^Prover) -> []string {
+	labels: [dynamic]string
+	#reverse for n in p.names {
+		if len(labels) == MOST_SHOWN {
+			break
+		}
+		v := n.val
+		if n.entity >= 0 {
+			v = p.state.vars[n.entity] or_continue
+			if p.all.boxed[n.entity] {
+				continue
+			}
+		}
+		if v.type == nil || v.whole {
+			continue
+		}
+		label, term := n.name, v.term
+		#partial switch v.type.kind {
+		case .Int, .Untyped_Int, .Bool, .Float, .Enum:
+		case .Slice:
+			label, term = fmt.aprintf("len(%s)", n.name), fmt.aprintf("(s_len %s)", v.term)
+		case:
+			continue
+		}
+		seen := false
+		for old in labels {
+			seen ||= old == label
+		}
+		if !seen {
+			append(&labels, label)
+			write(p, "(echo \"#=\")\n(eval %s :completion true)", term)
+		}
+	}
+	return labels[:]
+}
+
+// Reads what the solver printed into the questions.
+read_answers :: proc(p: ^Prover, said: string) -> (complaint: string) {
+	blocks := strings.split(said, "#end")
+	for block in blocks {
+		at := strings.index_byte(block, '#')
+		if at < 0 {
+			continue
+		}
+		if at > 0 && strings.contains(block[:at], "(error") {
+			complaint = strings.clone(strings.trim_space(block[:at]))
+		}
+		parts := strings.split(block[at + 1:], "#=")
+		line := strings.index_byte(parts[0], '\n')
+		id, ok := strconv.parse_int(line < 0 ? parts[0] : parts[0][:line])
+		if !ok || line < 0 || id >= len(p.questions) {
+			continue
+		}
+		q := &p.questions[id]
+		status := strings.trim_space(parts[0][line:])
+		switch {
+		case strings.has_prefix(status, "unsat"):
+			q.answer = .Proved
+		case strings.has_prefix(status, "sat"):
+			q.answer = .Refuted
+		case strings.has_prefix(status, "unknown"), strings.has_prefix(status, "timeout"):
+			q.answer = .Unknown
+		case:
+			complaint = strings.clone(status)
+		}
+		if q.answer == .Refuted {
+			q.example = example_of(q.shows, parts[1:])
+		}
+	}
+	return
+}
+
+@(private = "file")
+example_of :: proc(labels, values: []string) -> string {
+	b := strings.builder_make()
+	for label, i in labels {
+		value := i < len(values) ? value_text(strings.trim_space(values[i])) : ""
+		if value == "" {
+			continue
+		}
+		if strings.builder_len(b) > 0 {
+			strings.write_string(&b, ", ")
+		}
+		fmt.sbprintf(&b, "%s = %s", label, value)
+	}
+	return strings.to_string(b)
+}
+
+// "(- 5)" is -5 and "(fp #b0 #x7f #b000...)" is 1. Anything else that is not plain gives "".
+value_text :: proc(s: string) -> string {
+	switch {
+	case strings.has_prefix(s, "(- "):
+		return fmt.aprintf("-%s", strings.trim_suffix(s[3:], ")"))
+	case strings.has_prefix(s, "(_ +zero"):
+		return "0.0"
+	case strings.has_prefix(s, "(_ -zero"):
+		return "-0.0"
+	case strings.has_prefix(s, "(_ NaN"):
+		return "NaN"
+	case strings.has_prefix(s, "(_ +oo"):
+		return "+Inf"
+	case strings.has_prefix(s, "(_ -oo"):
+		return "-Inf"
+	case strings.has_prefix(s, "(fp "):
+		return float_text(strings.trim_suffix(s[4:], ")"))
+	case strings.has_prefix(s, "("):
+		return ""
+	}
+	return s
+}
+
+@(private = "file")
+float_text :: proc(s: string) -> string {
+	bits: u64
+	count: uint
+	for part in strings.fields(s) {
+		if len(part) < 3 {
+			return ""
+		}
+		each: uint = part[1] == 'x' ? 4 : 1
+		value, ok := strconv.parse_u64_of_base(part[2:], each == 4 ? 16 : 2)
+		if !ok {
+			return ""
+		}
+		width := each * uint(len(part) - 2)
+		bits = bits << width | value
+		count += width
+	}
+	switch count {
+	case 16:
+		return fmt.aprint(transmute(f16)u16(bits))
+	case 32:
+		return fmt.aprint(transmute(f32)u32(bits))
+	case 64:
+		return fmt.aprint(transmute(f64)bits)
+	}
+	return ""
+}
+
+MOST_SOLVERS :: 8
+
+// Runs one solver for each of the procedures, several at a time.
+solve_all :: proc(all: ^Prove, provers: []^Prover) {
+	for start := 0; start < len(provers); start += MOST_SOLVERS {
+		batch := provers[start:min(start + MOST_SOLVERS, len(provers))]
+		running: [MOST_SOLVERS]os.Process
+		for p, i in batch {
+			running[i] = start_solver(all, p, i)
+		}
+		for p, i in batch {
+			if _, err := os.process_wait(running[i]); err != nil {
+				fail("cannot wait for the solver", err)
+			}
+			said, err := os.read_entire_file(answer_path(all, i), context.allocator)
+			if err != nil {
+				fail("cannot read what the solver said", err)
+			}
+			if complaint := read_answers(p, string(said)); complaint != "" && p.complaint == "" {
+				p.complaint = complaint
+			}
+		}
+	}
+}
+
+@(private = "file")
+answer_path :: proc(all: ^Prove, i: int) -> string {
+	return fmt.aprintf("%s/%d.out", all.folder, i)
+}
+
+@(private = "file")
+start_solver :: proc(all: ^Prove, p: ^Prover, i: int) -> os.Process {
+	script := fmt.aprintf("%s/%d.smt2", all.folder, i)
+	text := strings.concatenate({strings.to_string(all.types.declared), strings.to_string(p.out)})
+	if err := os.write_entire_file(script, transmute([]u8)text); err != nil {
+		fail("cannot write", script, err)
+	}
+	out, err := os.open(answer_path(all, i), {.Write, .Create, .Trunc})
+	if err != nil {
+		fail("cannot write", answer_path(all, i), err)
+	}
+	defer os.close(out)
+	process, start_err := os.process_start({command = {all.solver, "-memory:2048", "-T:120", script}, stdout = out, stderr = out})
+	if start_err != nil {
+		fail("cannot start the solver", all.solver, start_err, "(install z3, or set Z3 to its path)")
+	}
+	return process
+}

@@ -1,0 +1,374 @@
+package odin_lint
+
+import "core:fmt"
+import tf "core:odin/tool-format"
+import "core:strconv"
+import "core:strings"
+
+/*
+The types the prover knows, and how each is written for the solver.
+
+Integers are whole numbers without a limit there, so that overflow is something to prove and not something that
+happens. A pointer is an object and a place in it; a slice is the same with a length. What they point to is kept in
+one "heap" for each type, which is sound because the prover refuses every way to see memory as another type.
+*/
+
+PType_Kind :: enum {
+	Unknown, // the prover can carry it around, but not look inside
+	Int,
+	Untyped_Int,
+	Bool,
+	Float,
+	Enum,
+	Struct,
+	Array,
+	Slice,
+	Pointer,
+}
+
+PField :: struct {
+	name: string,
+	type: ^PType,
+}
+
+PType :: struct {
+	kind:    PType_Kind,
+	name:    string, // as the compiler writes it
+	sort:    string, // in the solver's language
+	bits:    uint, // Int, Float, Enum
+	signed:  bool, // Int, Enum
+	elem:    ^PType, // Array, Slice, Pointer
+	count:   int, // Array
+	fields:  []PField, // Struct
+	members: map[string]i128, // Enum
+	closed:  bool, // Enum: all members are known
+	string_like: bool, // Slice: a string, which has no writable elements
+	dynamic_array: bool, // Slice: one that can grow, and starts at the first element of its object
+}
+
+PTypes :: struct {
+	sem:      ^tf.Semantics,
+	known:    map[string]^PType,
+	written:  map[string]bool, // the texts of all types
+	names:    map[string]string, // the name of a type to what it is made of, "" where two packages disagree
+	declared: strings.Builder, // the solver's declarations for the structs seen so far
+}
+
+ptypes_init :: proc(t: ^PTypes, sem: ^tf.Semantics) {
+	t.sem = sem
+	for text in sem.types {
+		t.written[text] = true
+	}
+	for &e in sem.entities {
+		if e.kind != .Type || e.type < 0 || e.name == "" {
+			continue
+		}
+		text := sem.types[e.type]
+		if old, seen := t.names[e.name]; seen && old != text {
+			text = ""
+		}
+		t.names[e.name] = text
+	}
+	strings.write_string(&t.declared, PROVE_PRELUDE)
+	add :: proc(t: ^PTypes, type: PType) {
+		t.known[type.name] = new_clone(type)
+	}
+	for name, i in ([]string{"i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128"}) {
+		add(t, {kind = .Int, name = name, sort = "Int", bits = 8 << uint(i % 5), signed = i < 5})
+	}
+	add(t, {kind = .Int, name = "int", sort = "Int", bits = 64, signed = true})
+	add(t, {kind = .Int, name = "uint", sort = "Int", bits = 64})
+	add(t, {kind = .Int, name = "byte", sort = "Int", bits = 8})
+	add(t, {kind = .Int, name = "rune", sort = "Int", bits = 32, signed = true})
+	add(t, {kind = .Bool, name = "bool", sort = "Bool"})
+	add(t, {kind = .Bool, name = "untyped bool", sort = "Bool"})
+	add(t, {kind = .Untyped_Int, name = "untyped integer", sort = "Int"})
+	add(t, {kind = .Untyped_Int, name = "untyped rune", sort = "Int"})
+	add(t, {kind = .Float, name = "f16", sort = "(_ FloatingPoint 5 11)", bits = 16})
+	add(t, {kind = .Float, name = "f32", sort = "(_ FloatingPoint 8 24)", bits = 32})
+	add(t, {kind = .Float, name = "f64", sort = "(_ FloatingPoint 11 53)", bits = 64})
+	add(t, {kind = .Float, name = "untyped float", sort = "(_ FloatingPoint 11 53)", bits = 64})
+	add(t, {kind = .Slice, name = "string", sort = "Slice", elem = t.known["u8"], string_like = true})
+	add(t, {kind = .Slice, name = "untyped string", sort = "Slice", elem = t.known["u8"], string_like = true})
+}
+
+PROVE_PRELUDE :: `(set-option :produce-models true)
+(declare-sort Opaque 0)
+(declare-datatypes ((Slice 0)) (((slice (s_obj Int) (s_off Int) (s_len Int)))))
+(declare-datatypes ((Ptr 0)) (((ptr (p_obj Int) (p_idx Int)))))
+(define-fun tdiv ((a Int) (b Int)) Int (ite (>= a 0) (div a b) (- (div (- a) b))))
+(define-fun trem ((a Int) (b Int)) Int (- a (* b (tdiv a b))))
+(define-fun fmod ((a Int) (b Int)) Int (ite (>= b 0) (mod a b) (- (mod (- a) (- b)))))
+(declare-fun band (Int Int) Int)
+(declare-fun to_f16 (Int) (_ FloatingPoint 5 11))
+(declare-fun to_f32 (Int) (_ FloatingPoint 8 24))
+(declare-fun to_f64 (Int) (_ FloatingPoint 11 53))
+(declare-fun from_f16 ((_ FloatingPoint 5 11)) Int)
+(declare-fun from_f32 ((_ FloatingPoint 8 24)) Int)
+(declare-fun from_f64 ((_ FloatingPoint 11 53)) Int)
+`
+
+// A name that the solver takes, whatever is in it.
+smt_name :: proc(prefix, name: string) -> string {
+	clean, _ := strings.replace_all(name, "|", "!")
+	clean, _ = strings.replace_all(clean, "\\", "!")
+	return fmt.aprintf("|%s%s|", prefix, clean)
+}
+
+ptype_of :: proc(t: ^PTypes, text: string) -> ^PType {
+	s := strings.trim_space(text)
+	if known, ok := t.known[s]; ok {
+		return known
+	}
+	type := new(PType)
+	type^ = {kind = .Unknown, name = strings.clone(s), sort = "Opaque"}
+	t.known[type.name] = type // so a type that holds itself through a pointer ends
+	has :: strings.has_prefix
+	switch {
+	case has(s, "^"):
+		type.kind, type.sort, type.elem = .Pointer, "Ptr", ptype_of(t, s[1:])
+	case has(s, "[]"):
+		type.kind, type.sort, type.elem = .Slice, "Slice", ptype_of(t, s[2:])
+	case has(s, "[dynamic]"):
+		type.kind, type.sort, type.elem = .Slice, "Slice", ptype_of(t, s[len("[dynamic]"):])
+		type.dynamic_array = true
+	case has(s, "[") && !has(s, "[^]") && !has(s, "[["):
+		array_type(t, type, s)
+	case has(s, "struct {"):
+		struct_type(t, type, s)
+	case has(s, "enum "):
+		enum_type(t, type, s)
+	case:
+		if made_of, named := t.names[s]; named && made_of != "" && made_of != s {
+			named_type(t, type, made_of)
+		}
+	}
+	return type
+}
+
+@(private = "file")
+named_type :: proc(t: ^PTypes, type: ^PType, made_of: string) {
+	name := type.name
+	switch {
+	case strings.has_prefix(made_of, "struct {"):
+		struct_type(t, type, made_of)
+	case strings.has_prefix(made_of, "enum "):
+		enum_type(t, type, made_of)
+	case:
+		under := ptype_of(t, made_of)
+		type^ = under^
+		type.name = name
+	}
+}
+
+@(private = "file")
+array_type :: proc(t: ^PTypes, type: ^PType, s: string) {
+	close := strings.index_byte(s, ']')
+	count, ok := strconv.parse_int(s[1:close])
+	if !ok {
+		return // indexed by an enum, or a vector
+	}
+	elem := ptype_of(t, s[close + 1:])
+	type.kind, type.elem, type.count = .Array, elem, count
+	type.sort = fmt.aprintf("(Array Int %s)", elem.sort)
+}
+
+@(private = "file")
+struct_type :: proc(t: ^PTypes, type: ^PType, s: string) {
+	open := strings.index_byte(s, '{')
+	if open != len("struct ") || !strings.has_suffix(s, "}") {
+		return // #packed, #raw_union and the like
+	}
+	fields: [dynamic]PField
+	for part in split_top(s[open + 1:len(s) - 1]) {
+		colon := strings.index(part, ": ")
+		if colon < 0 {
+			return
+		}
+		name := strings.trim_space(part[:colon])
+		append(&fields, PField{strings.clone(name), ptype_of(t, part[colon + 2:])})
+	}
+	if len(fields) == 0 {
+		return
+	}
+	type.kind, type.fields, type.sort = .Struct, fields[:], smt_name("", type.name)
+	fmt.sbprintf(&t.declared, "(declare-datatypes ((%s 0)) (((%s", type.sort, make_name(type))
+	for f in fields {
+		fmt.sbprintf(&t.declared, " (%s %s)", field_name(type, f.name), f.type.sort)
+	}
+	strings.write_string(&t.declared, "))))\n")
+}
+
+@(private = "file")
+enum_type :: proc(t: ^PTypes, type: ^PType, s: string) {
+	open := strings.index_byte(s, '{')
+	base := ptype_of(t, strings.trim_space(s[len("enum "):open]))
+	if base.kind != .Int {
+		return
+	}
+	type.kind, type.sort, type.bits, type.signed = .Enum, "Int", base.bits, base.signed
+	for e in t.sem.entities {
+		if e.kind == .Constant && e.type >= 0 && t.sem.types[e.type] == type.name {
+			if value, ok := strconv.parse_i128(e.value); ok {
+				type.members[e.name] = value
+			}
+		}
+	}
+	type.closed = true
+	for part in split_top(s[open + 1:len(s) - 1]) {
+		if part not_in type.members {
+			type.closed = false
+		}
+	}
+}
+
+make_name :: proc(type: ^PType) -> string {
+	return smt_name("make ", type.name)
+}
+
+field_name :: proc(type: ^PType, field: string) -> string {
+	return fmt.aprintf("|%s.%s|", type.sort[1:len(type.sort) - 1], field)
+}
+
+// Splits at the commas that are in no bracket.
+split_top :: proc(s: string) -> []string {
+	parts: [dynamic]string
+	depth, start := 0, 0
+	for i in 0 ..< len(s) {
+		switch s[i] {
+		case '(', '[', '{':
+			depth += 1
+		case ')', ']', '}':
+			depth -= 1
+		case ',':
+			if depth == 0 {
+				append(&parts, strings.trim_space(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	if last := strings.trim_space(s[start:]); last != "" {
+		append(&parts, last)
+	}
+	return parts[:]
+}
+
+int_limits :: proc(type: ^PType) -> (lo, hi: string) {
+	if type.signed {
+		return power_text(type.bits - 1, "(- %s)"), power_minus_one(type.bits - 1)
+	}
+	return "0", power_minus_one(type.bits)
+}
+
+// 2^n in decimal; n goes to 128, one more than an i128 holds.
+power_text :: proc(n: uint, form := "%s") -> string {
+	assert(n <= 128)
+	if n == 128 {
+		return fmt.aprintf(form, "340282366920938463463374607431768211456")
+	}
+	return fmt.aprintf(form, fmt.aprint(u128(1) << n))
+}
+
+power_minus_one :: proc(n: uint) -> string {
+	assert(n <= 128)
+	return fmt.aprint(n == 128 ? max(u128) : (u128(1) << n) - 1)
+}
+
+// What holds of every value of the type, as far as its outermost layer goes. Parts are dealt with when they are read.
+in_type :: proc(type: ^PType, term, next: string) -> string {
+	#partial switch type.kind {
+	case .Int:
+		lo, hi := int_limits(type)
+		return fmt.aprintf("(<= %s %s %s)", lo, term, hi)
+	case .Enum:
+		if !type.closed || len(type.members) == 0 {
+			lo, hi := int_limits(type)
+			return fmt.aprintf("(<= %s %s %s)", lo, term, hi)
+		}
+		b := strings.builder_make()
+		// Memory that was only cleared holds a zero, member or not.
+		fmt.sbprintf(&b, "(or (= %s 0)", term)
+		for _, value in type.members {
+			fmt.sbprintf(&b, " (= %s %s)", term, int_text(value))
+		}
+		strings.write_string(&b, ")")
+		return strings.to_string(b)
+	case .Slice:
+		return fmt.aprintf(
+			"(and (<= 0 (s_obj %s)) (< (s_obj %s) %s) (%s 0 (s_off %s)) (<= 0 (s_len %s) %s) (=> (= (s_obj %s) 0) (= (s_len %s) 0)))",
+			term, term, next, type.dynamic_array ? "=" : "<=", term, term, MOST_ELEMENTS, term, term,
+		)
+	case .Pointer:
+		return fmt.aprintf("(and (<= 0 (p_obj %s)) (< (p_obj %s) %s))", term, term, next)
+	}
+	return ""
+}
+
+// No object is larger than half the address space.
+MOST_ELEMENTS :: "4611686018427387904"
+
+int_text :: proc(value: i128) -> string {
+	if value < 0 {
+		return fmt.aprintf("(- %d)", u128(-(value + 1)) + 1)
+	}
+	return fmt.aprint(value)
+}
+
+zero_of :: proc(type: ^PType) -> (term: string, ok: bool) {
+	switch type.kind {
+	case .Int, .Untyped_Int, .Enum:
+		return "0", true
+	case .Bool:
+		return "false", true
+	case .Float:
+		return fmt.aprintf("(_ +zero %s", type.sort[len("(_ FloatingPoint "):]), true
+	case .Slice:
+		return "(slice 0 0 0)", true
+	case .Pointer:
+		return "(ptr 0 0)", true
+	case .Array:
+		elem := zero_of(type.elem) or_return
+		return fmt.aprintf("((as const %s) %s)", type.sort, elem), true
+	case .Struct:
+		b := strings.builder_make()
+		fmt.sbprintf(&b, "(%s", make_name(type))
+		for f in type.fields {
+			fmt.sbprintf(&b, " %s", zero_of(f.type) or_return)
+		}
+		strings.write_string(&b, ")")
+		return strings.to_string(b), true
+	case .Unknown:
+	}
+	return "", false
+}
+
+// `==` as Odin means it. The solver's own would compare arrays past their end.
+equal_terms :: proc(type: ^PType, a, b: string) -> string {
+	#partial switch type.kind {
+	case .Float:
+		return fmt.aprintf("(fp.eq %s %s)", a, b)
+	case .Array:
+		if type.count > 8 {
+			inner := equal_terms(type.elem, fmt.aprintf("(select %s eq!i)", a), fmt.aprintf("(select %s eq!i)", b))
+			return fmt.aprintf("(forall ((eq!i Int)) (=> (and (<= 0 eq!i) (< eq!i %d)) %s))", type.count, inner)
+		}
+		out := strings.builder_make()
+		strings.write_string(&out, "(and true")
+		for i in 0 ..< type.count {
+			inner := equal_terms(type.elem, fmt.aprintf("(select %s %d)", a, i), fmt.aprintf("(select %s %d)", b, i))
+			fmt.sbprintf(&out, " %s", inner)
+		}
+		strings.write_string(&out, ")")
+		return strings.to_string(out)
+	case .Struct:
+		out := strings.builder_make()
+		strings.write_string(&out, "(and true")
+		for f in type.fields {
+			name := field_name(type, f.name)
+			fmt.sbprintf(&out, " %s", equal_terms(f.type, fmt.aprintf("(%s %s)", name, a), fmt.aprintf("(%s %s)", name, b)))
+		}
+		strings.write_string(&out, ")")
+		return strings.to_string(out)
+	}
+	return fmt.aprintf("(= %s %s)", a, b)
+}

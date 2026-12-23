@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # lint.sh PATH [ODIN FLAGS...]: runs odin-lint on a package folder or one .odin file.
 # Flags after PATH go to `odin check`, e.g. -collection:wire=../wire.
-# With LINT_ARGS=-strict the packages it imports by a relative path are checked as well, except those marked `// trusted`.
+# With LINT_ARGS=-strict or -prove the packages it imports by a relative path are checked as well, except those marked `// trusted`.
 # Exit status is odin-lint's: 0 clean, 1 findings, 2 could not run.
 set -u
 here="$(dirname "$(realpath "$0")")"
@@ -19,7 +19,7 @@ imports() {
 			/^import[ \t]/ && !/\/\/ trusted(:|$)/ && match($0, /"[^":]+"/) { print substr($0, RSTART + 1, RLENGTH - 2) }' "$f"
 	done | sort -u | while read -r path; do (cd "$1/$path" 2>/dev/null && pwd -P); done
 }
-case " ${LINT_ARGS:-} " in *" -strict "*)
+case " ${LINT_ARGS:-} " in *" -strict "* | *" -prove "* | *" -prove:all "*)
 	if [ -d "$target" ]; then
 		folders=("$(realpath "$target")")
 		for ((i = 0; i < ${#folders[@]}; i++)); do
