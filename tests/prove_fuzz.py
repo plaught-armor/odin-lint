@@ -204,7 +204,7 @@ class Maker:
             for case in r.sample([["0"], ["1", "2"], ["3 ..= 9"], ["10 ..< 100"]], r.randint(1, 3)):
                 self.put(f"case {', '.join(case)}:")
                 self.block(r.randint(1, 2))
-                if r.random() < 0.2:
+                if self.number % 4 < 2 and r.random() < 0.2: # the prover does not know it together with `defer`
                     self.put("\tfallthrough")
             self.put("case:")
             self.block(1)
@@ -217,7 +217,7 @@ class Maker:
             self.put("}")
         elif kind < 0.98:
             place = self.place("int")
-            if place and not self.loops:
+            if place and not self.loops and self.number % 4 >= 2:
                 self.put(f"defer {place} = {self.expr('int', 1)}")
         else:
             self.put(f"if {self.expr('bool', 1)} {{")
@@ -226,7 +226,7 @@ class Maker:
 
     def loop(self):
         r = self.rng
-        name = self.name("i")
+        name = self.name("at")
         self.loops += 1
         over = [(n, t[-t[::-1].index("]"):]) for s in self.scopes for (n, t, w) in s if t[0] == "[" and w]
         if over and r.random() < 0.5:
@@ -272,16 +272,20 @@ pair: Pair
 
 
 def package(makers, results, claim):
-    """Each procedure, and one without parameters that calls it and says what comes out."""
+    """Each procedure, and one that calls it and says what comes out."""
     out = [HEADER]
     for m in makers:
         head = f"f{m.number} :: proc(a: int, b: u8, c: i16, d: f32, p: ^int) -> int {{"
         out.append("// wraps: made up\n" + head + "\n" + "\n".join(m.lines) + "\n}\n\n")
-        call = f"f{m.number}({', '.join(m.args)}, &own)"
+        # What every other one gets is only in its contract, where the prover cannot work it out as it reads.
+        hidden = m.number % 2 == 1
+        call = f"f{m.number}({'a, b, c, d' if hidden else ', '.join(m.args)}, &own)"
         if claim is not None and m.number in results:
             out.append(f"// ensures: result == {results[m.number] + claim}\n")
-        out.append(f"// wraps: made up\ng{m.number} :: proc() -> int {{\n\tshared = 11\n\ttable = {{1, 2, 3, 4}}\n\tpair = {{5, 6}}\n\town := 9\n\treturn {call}\n}}\n\n")
-    calls = "\n".join(f'\tfmt.println({m.number}, g{m.number}())' for m in makers)
+        if hidden:
+            out.append("// requires: " + " && ".join(f"{n} == {v}" for n, v in zip("abcd", m.args)) + "\n")
+        out.append(f"// wraps: made up\ng{m.number} :: proc({'a: int, b: u8, c: i16, d: f32' if hidden else ''}) -> int {{\n\tshared = 11\n\ttable = {{1, 2, 3, 4}}\n\tpair = {{5, 6}}\n\town := 9\n\treturn {call}\n}}\n\n")
+    calls = "\n".join(f'\tfmt.println({m.number}, g{m.number}({", ".join(m.args) if m.number % 2 == 1 else ""}))' for m in makers)
     out.append("main :: proc() {\n" + calls + "\n}\n")
     return "".join(out)
 

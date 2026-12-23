@@ -20,6 +20,20 @@ Val :: struct {
 	value: i128, // when `whole`
 	real:  Maybe(f64), // a float known while compiling, that has no type yet
 	zeros: uint, // so many low bits are 0
+	bits:  Bit_Note,
+}
+
+// What is known of an integer that was made to set, clear or read one bit.
+Bit_Note :: struct {
+	kind:   enum {
+		None,
+		One, // `1 << number`
+		Others, // `~(1 << number)`
+		Shifted, // `of >> number`
+		Test, // zero unless `of` holds
+	},
+	number: string,
+	of:     string, // of `Others` the bit itself
 }
 
 PState :: struct {

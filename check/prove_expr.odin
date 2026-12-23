@@ -525,9 +525,9 @@ unary_val :: proc(p: ^Prover, n: ^ast.Unary_Expr, want: ^PType) -> Val {
 			return v.whole ? known_int(p, -v.value, v.type, n) : in_range(p, {term = fmt.aprintf("(- %s)", v.term), type = v.type}, n, "-")
 		case .Xor:
 			if v.type.kind == .Int && !v.type.signed {
-				return {term = fmt.aprintf("(- %s %s)", power_minus_one(v.type.bits), v.term), type = v.type}
+				return {term = fmt.aprintf("(- %s %s)", power_minus_one(v.type.bits), v.term), type = v.type, bits = other_bits(v)}
 			}
-			return v.whole ? int_val(~v.value, v.type) : {term = fmt.aprintf("(- (- %s) 1)", v.term), type = v.type}
+			return v.whole ? int_val(~v.value, v.type) : {bits = other_bits(v), term = fmt.aprintf("(- (- %s) 1)", v.term), type = v.type}
 		}
 	case .Float:
 		if real, ok := v.real.?; ok && n.op.kind == .Sub {
@@ -742,7 +742,11 @@ binary_val :: proc(p: ^Prover, n: ^ast.Binary_Expr, want: ^PType) -> Val {
 		}
 		return {term = name_term(p, "Bool", fmt.aprintf("(%s %s %s)", both ? "and" : "or", a.term, b.term), "cond"), type = bool_type}
 	case .Shl, .Shr:
-		return shift_val(p, n.op.kind, val_of(p, n.left, want), val_of(p, n.right), n)
+		shifted := val_of(p, n.left, want)
+		if want != nil && want.kind == .Int && shifted.type.kind == .Untyped_Int {
+			shifted = convert(p, shifted, want, n)
+		}
+		return shift_val(p, n.op.kind, shifted, val_of(p, n.right), n)
 	case .In, .Not_In:
 		return refuse_proof(p, n, "the prover does not know bit sets and maps: `%s`", short_text(p, n))
 	}
@@ -753,7 +757,10 @@ binary_val :: proc(p: ^Prover, n: ^ast.Binary_Expr, want: ^PType) -> Val {
 	}
 	inner := compares ? nil : want
 	a, b: Val
-	if _, implicit := ast.unparen_expr(n.left).derived.(^ast.Implicit_Selector_Expr); implicit && compares {
+	if is_shifted_literal(n.left) && inner == nil {
+		b = val_of(p, n.right)
+		a = val_of(p, n.left, b.type)
+	} else if _, implicit := ast.unparen_expr(n.left).derived.(^ast.Implicit_Selector_Expr); implicit && compares {
 		b = val_of(p, n.right)
 		a = val_of(p, n.left, b.type)
 	} else {
@@ -765,6 +772,17 @@ binary_val :: proc(p: ^Prover, n: ^ast.Binary_Expr, want: ^PType) -> Val {
 		return {term = compare_terms(p, n.op.kind, a, b, n), type = bool_type}
 	}
 	return arith(p, n.op.kind, a, b, n)
+}
+
+// `1 << n` has the type of what it is used with.
+@(private = "file")
+is_shifted_literal :: proc(e: ^ast.Expr) -> bool {
+	shift, ok := ast.unparen_expr(e).derived.(^ast.Binary_Expr)
+	if !ok || shift.op.kind != .Shl && shift.op.kind != .Shr {
+		return false
+	}
+	_, literal := ast.unparen_expr(shift.left).derived.(^ast.Basic_Lit)
+	return literal
 }
 
 compare_terms :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^ast.Node) -> string {
@@ -790,6 +808,9 @@ compare_terms :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^as
 
 @(private = "file")
 equality :: proc(p: ^Prover, a, b: Val, node: ^ast.Node) -> string {
+	if b.whole && b.value == 0 && a.bits.kind == .Test {
+		return negated(a.bits.of)
+	}
 	#partial switch a.type.kind {
 	case .Slice:
 		zero := "(slice 0 0 0)"
@@ -1004,12 +1025,29 @@ numbers little is known. The other three follow from `&`.
 */
 @(private = "file")
 bits_val :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, type: ^PType) -> Val {
+	if a.bits.kind == .One || a.bits.kind == .Others && op == .And {
+		if op != .And_Not && b.bits.kind != .One {
+			return one_bit_val(p, op, b, a, type)
+		}
+	}
+	if b.bits.kind == .One || b.bits.kind == .Others && op == .And {
+		return one_bit_val(p, op, a, b, type)
+	}
 	both: string
+	note: Bit_Note
 	switch {
-	case b.whole && b.value >= 0:
-		both = masked(a.term, u128(b.value))
-	case a.whole && a.value >= 0:
-		both = masked(b.term, u128(a.value))
+	case a.term == b.term:
+		both = a.term
+	case b.whole:
+		both = masked_by(a.term, b.value)
+		if a.bits.kind == .Shifted && b.value == 1 && op == .And {
+			test := fmt.aprintf("(bit %s %s)", a.bits.of, a.bits.number)
+			note = {kind = .Test, of = test}
+			both = name_term(p, "Int", both, "bits")
+			fact(p, fmt.aprintf("(= %s (ite %s 1 0))", both, test))
+		}
+	case a.whole:
+		both = masked_by(b.term, a.value)
 	case:
 		both = name_term(p, "Int", fmt.aprintf("(band %s %s)", a.term, b.term), "bits")
 		x, y := a.term, b.term
@@ -1036,7 +1074,52 @@ bits_val :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, type: ^PType) 
 		term = fmt.aprintf("(- %s %s)", a.term, both)
 		zeros = a.zeros
 	}
-	return settled(p, {term = name_term(p, "Int", term, "bits"), type = type, zeros = zeros})
+	return settled(p, {term = name_term(p, "Int", term, "bits"), type = type, zeros = zeros, bits = note})
+}
+
+@(private = "file")
+other_bits :: proc(v: Val) -> Bit_Note {
+	return v.bits.kind == .One ? {kind = .Others, number = v.bits.number, of = v.term} : {}
+}
+
+/*
+Sets, clears, flips or reads the bit whose number is only known when the program runs. `(bit x n)` stands for bit n of
+x. Of a changed number is said how each of its bits follows from those of the old one.
+*/
+@(private = "file")
+one_bit_val :: proc(p: ^Prover, op: tokenizer.Token_Kind, x, one: Val, type: ^PType) -> Val {
+	clears := one.bits.kind == .Others || op == .And_Not
+	power, number := one.bits.kind == .Others ? one.bits.of : one.term, one.bits.number
+	exists := fmt.aprintf("(<= 0 %s %d)", number, type.bits - 1)
+	test := fmt.aprintf("(and %s (bit %s %s))", exists, x.term, number)
+	both := name_term(p, "Int", fmt.aprintf("(ite %s %s 0)", test, power), "bits")
+	if len(p.bound) == 0 {
+		fact(p, fmt.aprintf("(=> (and %s (<= 0 %s) (< %s %s)) (not (bit %s %s)))", exists, x.term, x.term, power, x.term, number))
+	}
+	term, now: string
+	switch {
+	case op == .And && !clears:
+		return settled(p, {term = both, type = type, bits = {kind = .Test, of = test}})
+	case clears:
+		term, now = fmt.aprintf("(- %s %s)", x.term, both), "(and (bit %s n) (not (= n %s)))"
+	case op == .Or:
+		term, now = fmt.aprintf("(- (+ %s %s) %s)", x.term, power, both), "(or (bit %s n) (= n %s))"
+	case:
+		term, now = fmt.aprintf("(- (+ %s %s) (* 2 %s))", x.term, power, both), "(xor (bit %s n) (= n %s))"
+	}
+	if len(p.bound) > 0 {
+		return settled(p, {term = term, type = type})
+	}
+	changed := unknown_term(p, "Int", "bits")
+	fact(p, fmt.aprintf("(= %s %s)", changed, term))
+	now = fmt.aprintf(now, x.term, number)
+	fact(p, fmt.aprintf("(forall ((n Int)) (! (=> (<= 0 n %d) (= (bit %s n) %s)) :pattern ((bit %s n))))", type.bits - 1, changed, now, changed))
+	return settled(p, {term = changed, type = type})
+}
+
+@(private = "file")
+masked_by :: proc(term: string, mask: i128) -> string {
+	return mask >= 0 ? masked(term, u128(mask)) : fmt.aprintf("(- %s %s)", term, masked(term, u128(~mask)))
 }
 
 @(private = "file")
@@ -1079,11 +1162,16 @@ shift_val :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^ast.No
 	}
 	by := b.whole ? power_text(uint(clamp(b.value, 0, 128))) : fmt.aprintf("(pow2_%d %s)", a.type.bits, b.term)
 	if op == .Shr {
-		return {term = name_term(p, "Int", fmt.aprintf("(div %s %s)", a.term, by), "shifted"), type = a.type}
+		note := Bit_Note{kind = .Shifted, of = a.term, number = b.term}
+		return {term = name_term(p, "Int", fmt.aprintf("(div %s %s)", a.term, by), "shifted"), type = a.type, bits = note}
 	}
 	term := fmt.aprintf("(* %s %s)", a.term, by)
 	if a.type.kind == .Int {
 		term = wrapped(term, a.type)
+	}
+	if a.whole && a.value == 1 && !b.whole {
+		note := Bit_Note{kind = .One, number = b.term}
+		return {term = name_term(p, "Int", term, "shifted"), type = a.type, bits = note}
 	}
 	return {term = name_term(p, "Int", term, "shifted"), type = a.type, zeros = b.whole ? uint(clamp(b.value, 0, 128)) : 0}
 }
@@ -1134,7 +1222,7 @@ to_float :: proc(type: ^PType) -> string {
 int_to_int :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 	from := v.type
 	n := v
-	n.type = type
+	n.type, n.bits = type, {}
 	if v.whole && type.kind == .Int {
 		return !from.signed && from.kind == .Int ? cut_number(v.value, type) : known_int(p, v.value, type, node)
 	}
