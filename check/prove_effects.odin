@@ -97,7 +97,8 @@ collect_range :: proc(r: ^Region, n: ^ast.Range_Stmt) {
 		if unary, ok := val.derived.(^ast.Unary_Expr); ok && unary.op.kind == .And {
 			name, by_address = unary.expr, true
 		}
-		declare(r, name, nil)
+		// What the elements lead to can be reached from what the loop goes over.
+		declare(r, name, by_address && i == 0 ? n.expr : nil)
 		ident, ok := name.derived.(^ast.Ident)
 		if !by_address || i > 0 || !ok {
 			continue
@@ -183,7 +184,7 @@ outermost :: proc(r: ^Region, root: Root) -> Root {
 		return root.base < 0 ? ANYWHERE : root
 	}
 	if alias, ok := r.aliases[root.base]; ok {
-		return alias.heap == "" ? ANYWHERE : alias.root
+		return alias.heap == "" ? ANYWHERE : root_of(r, from)
 	}
 	if r.all.boxed[root.base] {
 		return NEW_MEMORY
@@ -220,10 +221,13 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 	case ^ast.Ident:
 		index := entity_at(r.c, n.pos.offset)
 		if alias, ok := r.aliases[index]; ok {
-			return alias, true
+			return alias, is_all_of(r, index, alias)
 		}
 		if alias, ok := r.all.aliases[index]; ok && index not_in r.declared {
-			return alias.heap == "" ? alias : {heap = alias.heap, root = {index, ""}}, true
+			if alias.heap != "" {
+				alias.root = {index, ""}
+			}
+			return alias, is_all_of(r, index, alias)
 		}
 		return var_write(r, index), true
 	case ^ast.Deref_Expr:
@@ -268,6 +272,12 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 	}
 	no_effects_known(r, "what `%s` writes to is not clear", text_of(r.c, e))
 	return
+}
+
+// Whether the variable of a `for &x in` is an element of a heap, and not a part of one.
+@(private = "file")
+is_all_of :: proc(r: ^Region, index: i32, alias: Write) -> bool {
+	return alias.heap == ptype_of(&r.all.types, entity_type(r.c, index)).name
 }
 
 @(private = "file")
@@ -714,7 +724,7 @@ hit_of :: proc(p: ^Prover, effects: ^Effects, w: Write, elem: ^PType, before: ^P
 	state := p.state
 	p.state = before^
 	defer p.state = state
-	moves, known := root_moves(p, effects, w.root)
+	moves, known := root_moves(p, effects, w)
 	place := var_place(p, w.root.base)
 	for name in strings.split(w.root.path, ".") {
 		if name == "" || !known {
@@ -737,7 +747,7 @@ hit_of :: proc(p: ^Prover, effects: ^Effects, w: Write, elem: ^PType, before: ^P
 		hit.kind, hit.object, hit.index = .Cell, place.object, place.index
 	case place.kind == .Heap && place.from == elem:
 		hit.kind, hit.object, hit.index = .Cell, place.object, place.index
-		hit.fields[0] = ""
+		hit.fields[0] = first_field(place)
 	case type.kind == .Pointer && type.elem == elem:
 		ptr := name_term(p, "Ptr", read_place(p, place, nil).term, "ptr")
 		hit.kind, hit.object, hit.index = .Cell, fmt.aprintf("(p_obj %s)", ptr), fmt.aprintf("(p_idx %s)", ptr)
@@ -787,16 +797,32 @@ Moves :: enum {
 	Anywhere,
 }
 
+// The field that a part of a struct is in, "" when it is not in one.
+@(private = "file")
+first_field :: proc(place: PPlace) -> string {
+	if len(place.path) == 0 || place.path[0].from.kind != .Struct {
+		return ""
+	}
+	step := place.path[0]
+	return step.from.fields[step.field].name
+}
+
 // Whether the code changes the way to the root while it runs.
 @(private = "file")
-root_moves :: proc(p: ^Prover, effects: ^Effects, root: Root) -> (moves: Moves, known: bool) {
+root_moves :: proc(p: ^Prover, effects: ^Effects, write: Write) -> (moves: Moves, known: bool) {
+	root := write.root
 	type := var_place(p, root.base).type
 	path := strings.split(root.path, ".")
 	if root.path == "" {
 		path = {}
 	}
 	first := len(path) > 0 ? path[0] : ""
-	if p.all.boxed[root.base] {
+	if place, is_part := p.places[root.base]; is_part {
+		if owner := place.kind == .Row ? place.type.elem : place.from; root.path != "" || owner.name != write.heap {
+			field := len(place.path) == 0 ? first : first_field(place)
+			moves = max(moves, written_cell(effects, owner, field, len(path) <= 1))
+		}
+	} else if p.all.boxed[root.base] {
 		moves = max(moves, written_cell(effects, type, first, len(path) <= 1))
 	} else {
 		for w in effects.writes {
@@ -821,7 +847,8 @@ root_moves :: proc(p: ^Prover, effects: ^Effects, root: Root) -> (moves: Moves, 
 			return .Anywhere, false
 		}
 	}
-	if type.kind == .Pointer && (type.elem.kind == .Slice || type.elem.kind == .Array) {
+	if type.kind == .Pointer && type.elem.name != write.heap {
+		// What it points to leads on to what is written.
 		moves = max(moves, written_cell(effects, type.elem, "", true))
 	}
 	return moves, true
