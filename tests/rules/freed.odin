@@ -235,3 +235,14 @@ bad_freed_on_failure :: proc() -> (res: ^int, err: Problem) {
 problem :: proc() -> Problem {
 	return .Bad
 }
+
+Pair :: struct {
+	buf:    []int,
+	buffer: []int,
+}
+
+bad_longer_name :: proc(p: ^Pair, fresh: []int) {
+	delete(p.buffer)
+	p.buf = fresh
+	p.buffer[0] = 1 // want
+}

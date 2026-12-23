@@ -25,12 +25,12 @@ The first tool that notices each of the 20 bugs in `tests/bugs/`:
 |---|---|---|
 | `check` | every edit | 3 |
 | `vet` | every edit | 4 |
-| `lint` | every edit | 5 |
+| `lint` | every edit | 6 |
 | `run`: the program stops by itself | when a test reaches the bug | 3 |
-| `asan`, `tsan` | when a sanitized test reaches the bug | 2 |
+| `asan` | when a sanitized test reaches the bug | 1 |
 | nothing | never | 3: `ignored_error`, `integer_overflow`, `narrowing_cast` |
 
-So 12 of 20 are stopped at the edit. These are the simplest form of each bug; a harder
+So 13 of 20 are stopped at the edit. These are the simplest form of each bug; a harder
 form can get past.
 
 ## The checker
@@ -41,8 +41,11 @@ names and types from the compiler.
 - `freed`: memory used, freed again or returned after `free` or `delete`.
 - `stale`: a pointer or slice used after an `append`, an insert or a delete may have moved
   what it points to, or temporary memory used after `free_all`.
+- `shared`: data that a thread and other code both touch without a lock, an atomic or a join
+  between them.
 
-It does not look inside called procedures, so it misses a pointer that a call made stale.
+`freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
+made stale. Every rule sees one file at a time.
 To accept a line it reports, put `// lint:ignore RULE: reason` above it.
 
 ## Install

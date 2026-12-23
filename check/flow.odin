@@ -145,9 +145,13 @@ is_package :: proc(c: ^Check, expr: ^ast.Expr) -> bool {
 	return e.kind == .Import
 }
 
-// True for the place itself and everything reached through it.
+// True for the place itself and everything reached through it. An `outer` path that ends in "." stands for the fields.
 is_within :: proc(inner, outer: Place) -> bool {
-	return inner.entity == outer.entity && strings.has_prefix(inner.path, outer.path)
+	if inner.entity != outer.entity || !strings.has_prefix(inner.path, outer.path) {
+		return false
+	}
+	rest := inner.path[len(outer.path):]
+	return rest == "" || strings.has_suffix(outer.path, ".") || strings.index_byte(".^#", rest[0]) >= 0
 }
 
 forget :: proc(state: ^State, place: Place) {

@@ -1,5 +1,5 @@
-// caught: tsan
-// says: data race
+// caught: lint
+// says: [shared]
 // Two threads add to a plain global. The loop is long so that they overlap: the sanitizer
 // saw nothing when the first thread was done before the second began.
 package bug

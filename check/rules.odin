@@ -9,4 +9,5 @@ Rule :: struct {
 RULES := [?]Rule {
 	{"freed", rule_freed},
 	{"stale", rule_stale},
+	{"shared", rule_shared},
 }
