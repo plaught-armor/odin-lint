@@ -229,9 +229,10 @@ class Maker:
         elif kind < 0.45:
             other = self.place(type)
             self.put(f"{place}, {other} = {self.expr(type, 1)}, {self.expr(type, 1)}")
-        elif kind < 0.55 and type == "int" and self.others:
+        elif kind < 0.6 and type == "int" and self.others:
             callee = r.choice(self.others)
-            pointer = r.choice(self.known("^int") + [f"&{part}" for part in self.parts("int") if not part.startswith("pair")])
+            parts = [f"&{part}" for part in self.parts("int") if not part.startswith("pair")]
+            pointer = r.choice(parts if parts and r.random() < 0.7 else self.known("^int"))
             self.put(f"{place} = {callee}({self.expr('int', 1)}, {self.expr('u8', 1)}, {self.expr('i16', 1)}, {self.expr('f32', 0)}, {pointer})")
         else:
             self.put(f"{place} = {self.expr(type)}")
@@ -247,7 +248,7 @@ class Maker:
     def statement(self):
         r = self.rng
         kind = r.random()
-        if r.random() < 0.08:
+        if r.random() < 0.15:
             self.lend()
         elif self.depth > 3 or kind < 0.35:
             self.declare() if r.random() < 0.6 else self.assign()
@@ -316,6 +317,10 @@ class Maker:
         self.scopes[0] = [("a", "int", False), ("b", "u8", False), ("c", "i16", False), ("d", "f32", False),
                           ("p", "^int", False), ("shared", "int", True), ("table", "[4]int", True), ("pair", "Pair", True),
                           ("few", "Few", True), ("many", "Many", True)]
+        if self.number % 2 == 0:
+            self.put(f"nest := Nest{{list = {{{{{self.expr('int', 1)}, 2}}, {{3, 4}}, {{5, 6}}}}}}")
+            self.put("_ = nest")
+            self.scopes[0].append(("nest", "Nest", True))
         for _ in range(self.rng.randint(3, 9)):
             self.statement()
         self.put(f"return {self.expr('int')}")
@@ -372,11 +377,11 @@ def package(makers, results, claim):
     """Each procedure, and one that calls it and says what comes out."""
     out = [HEADER]
     for m in makers:
-        head = f"f{m.number} :: proc(a: int, b: u8, c: i16, d: f32, p: ^int) -> int {{"
+        head = f"fn{m.number} :: proc(a: int, b: u8, c: i16, d: f32, p: ^int) -> int {{"
         out.append("// wraps: made up\n" + head + "\n" + "\n".join(m.lines) + "\n}\n\n")
         # What every other one gets is only in its contract, where the prover cannot work it out as it reads.
         hidden = m.number % 2 == 1
-        call = f"f{m.number}({'a, b, c, d' if hidden else ', '.join(m.args)}, &own)"
+        call = f"fn{m.number}({'a, b, c, d' if hidden else ', '.join(m.args)}, &own)"
         if claim is not None and m.number in results:
             out.append(f"// ensures: result == {results[m.number] + claim}\n")
         if hidden:
@@ -407,7 +412,7 @@ def main():
         m = Maker(rng, number, names[-3:]).make()
         makers.append(m)
         if number % 3 != 0:
-            names.append(f"f{number}")
+            names.append(f"fn{number}")
     base = os.path.join(ROOT, "build", "fuzz", str(seed))
     write(base + "/run", package(makers, {}, None))
     ran = subprocess.run(["odin", "run", base + "/run", f"-out:{base}/run.bin"], capture_output=True, text=True)
