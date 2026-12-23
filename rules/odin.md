@@ -7,8 +7,9 @@ paths:
 
 The edit gate already reports what the compiler can prove: stack pointers that
 escape, reads before a store, pointers that are always nil, unused and shadowed
-names, plain reads of atomics, missing switch cases. This file covers what it
-cannot see. Each rule names its case in odin-lint's `tests/bugs/`.
+names, plain reads of atomics, missing switch cases. odin-lint adds the plain forms
+of use after free, double free, stale pointers, leaks, data races and dropped errors.
+This file covers what both can miss. Each rule names its case in odin-lint's `tests/bugs/`.
 
 ## Look it up
 

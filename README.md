@@ -25,12 +25,11 @@ The first tool that notices each of the 20 bugs in `tests/bugs/`:
 |---|---|---|
 | `check` | every edit | 3 |
 | `vet` | every edit | 4 |
-| `lint` | every edit | 6 |
+| `lint` | every edit | 8 |
 | `run`: the program stops by itself | when a test reaches the bug | 3 |
-| `asan` | when a sanitized test reaches the bug | 1 |
-| nothing | never | 3: `ignored_error`, `integer_overflow`, `narrowing_cast` |
+| nothing | never | 2: `integer_overflow`, `narrowing_cast` |
 
-So 13 of 20 are stopped at the edit. These are the simplest form of each bug; a harder
+So 15 of 20 are stopped at the edit. These are the simplest form of each bug; a harder
 form can get past.
 
 ## The checker
@@ -43,7 +42,14 @@ names and types from the compiler.
   what it points to, or temporary memory used after `free_all`.
 - `shared`: data that a thread and other code both touch without a lock, an atomic or a join
   between them.
+- `leak`: memory from the default allocator that some way out of the procedure neither frees nor
+  hands on.
+- `ignored`: an error or ok flag that a statement drops, or an error dropped with `_` and no
+  comment saying why.
 
+`leak` stays silent where it cannot be sure: memory kept in fields or elements, a free under a
+condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
+by another package is not seen, so code meant for an arena can be reported.
 `freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
 made stale. Every rule sees one file at a time.
 To accept a line it reports, put `// lint:ignore RULE: reason` above it.

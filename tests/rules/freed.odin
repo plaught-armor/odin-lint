@@ -246,3 +246,16 @@ bad_longer_name :: proc(p: ^Pair, fresh: []int) {
 	p.buf = fresh
 	p.buffer[0] = 1 // want
 }
+
+// `or_return` runs the deferred free only on the way out.
+ok_after_or_return :: proc() -> (n: int, ok: bool) {
+	p := new(int)
+	defer free(p)
+	n = may_fail() or_return
+	p^ = n
+	return p^, true
+}
+
+may_fail :: proc() -> (n: int, ok: bool) {
+	return 1, true
+}

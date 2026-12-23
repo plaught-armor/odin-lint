@@ -10,4 +10,6 @@ RULES := [?]Rule {
 	{"freed", rule_freed},
 	{"stale", rule_stale},
 	{"shared", rule_shared},
+	{"leak", rule_leak},
+	{"ignored", rule_ignored},
 }

@@ -1,4 +1,5 @@
-// caught: none
+// caught: lint
+// says: [ignored]
 // Drops an error whose procedure lacks @(require_results).
 package bug
 

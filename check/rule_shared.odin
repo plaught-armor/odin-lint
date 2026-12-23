@@ -695,7 +695,7 @@ shared_event :: proc(f: ^Flow, e: Event) {
 		if len(s.walk.stack) > 1 {
 			append(&s.exits, leave(f, 0))
 		}
-	case .Address:
+	case .Address, .Exit:
 	}
 }
 

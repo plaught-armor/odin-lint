@@ -50,6 +50,7 @@ Event_Kind :: enum {
 	Write, // assigned or declared
 	Call, // after its arguments were evaluated
 	Return, // after its results were evaluated, before deferred statements run
+	Exit, // the procedure is left by `return` or `or_return`, after deferred statements ran
 }
 
 Event :: struct {
@@ -66,6 +67,9 @@ Event :: struct {
 	by_ref:    bool, // Write: a loop variable declared as `&x`
 	call:      ^ast.Call_Expr, // Call
 	results:   []^ast.Expr, // Return
+	at:        int, // Exit: offset of what leaves
+	old_fact:  Fact, // Write: the fact the target had before
+	had_old:   bool, // Write: whether it had one
 }
 
 Flow :: struct {
@@ -76,6 +80,8 @@ Flow :: struct {
 	defers:    [dynamic]^ast.Stmt,
 	frames:    [dynamic]Frame,
 	returning: []^ast.Expr, // while deferred statements run because of a return: what it returns
+	own_calls: bool, // the rule decides what a call does to its facts
+	user:      rawptr, // the rule's own data
 	settled:   map[Place]bool, // while they run: named results known to be zero (false) or not (true)
 }
 
@@ -266,8 +272,12 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 	case ^ast.Or_Return_Expr:
 		eval(f, e.expr, use)
 		settle_failure(f)
-		leaving := leave(f, 0)
-		_ = leaving // that path ends here. Only what its deferred statements reported matters
+		// That path ends here. Only what its deferred statements and the exit reported matters.
+		left := leave(f, 0) // before `staying` is taken: it runs the deferred statements on the current map
+		staying := f.state
+		f.state = left
+		emit(f, {kind = .Exit, at = e.pos.offset})
+		f.state = staying
 		f.settled = nil
 	case ^ast.Or_Branch_Expr:
 		eval(f, e.expr, use)
@@ -308,12 +318,34 @@ eval_call :: proc(f: ^Flow, e: ^ast.Call_Expr) {
 		eval(f, arg, arg == target ? .Release : .Arg)
 	}
 	emit(f, {kind = .Call, node = e, call = e})
-	if !known || callee.pkg != "runtime" {
+	if !f.own_calls && (!known || callee.pkg != "runtime") {
 		forget_reachable(f, e)
 	}
-	if known && strings.has_suffix(callee.type, "-> !") {
+	if known && never_returns(f.c, callee) {
 		f.state.dead = true
 	}
+}
+
+// The exported types leave out `-> !`, so this knows the core procedures by name and reads the declarations of
+// this file. One declared `-> !` in another file of the project is not seen.
+never_returns :: proc(c: ^Check, callee: Callee) -> bool {
+	switch callee.called {
+	case "panic", "panic_contextless", "unimplemented", "unreachable", "trap":
+		return callee.pkg == "runtime" || callee.pkg == "intrinsics" || entity(c, callee.entity).kind == .Builtin
+	case "exit", "abort":
+		return callee.pkg == "os"
+	case "panicf":
+		return callee.pkg == "fmt" || callee.pkg == "log"
+	}
+	if callee.pkg != c.file.pkg_name {
+		return false
+	}
+	for p in c.procs {
+		if p.lit.type.diverging && p.name == callee.called {
+			return true
+		}
+	}
+	return false
 }
 
 // What a call to the built-in `free` or `delete` releases.
@@ -616,6 +648,7 @@ exec :: proc(f: ^Flow, stmt: ^ast.Stmt) {
 		f.returning = s.results
 		settle_results(f, s.results)
 		run_defers(f, 0)
+		emit(f, {kind = .Exit, at = s.pos.offset})
 		f.returning = nil
 		f.settled = nil
 		f.state.dead = true
@@ -708,6 +741,9 @@ assign :: proc(f: ^Flow, targets, values: []^ast.Expr) {
 			e.rhs_fact, e.has_fact = f.state.facts[source]
 		}
 		e.place, e.has_place = place_of(f.c, target)
+		if e.has_place {
+			e.old_fact, e.had_old = f.state.facts[e.place]
+		}
 		append(&writes, e)
 	}
 	for e in writes {

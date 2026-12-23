@@ -1,5 +1,5 @@
-// caught: asan
-// says: detected memory leaks
+// caught: lint
+// says: [leak]
 // Never frees an allocation.
 package bug
 
