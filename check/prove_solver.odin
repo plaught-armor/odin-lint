@@ -403,18 +403,28 @@ solve_jobs :: proc(all: ^Prove, jobs: ^[dynamic]Job, provers: []^Prover) {
 		process: os.Process,
 		job:     Job,
 		busy:    bool,
+		key:     string,
+		since:   time.Tick,
 	}
 	runs: [MOST_SOLVERS]Run
 	next, busy := 0, 0
 	for next < len(jobs) || busy > 0 {
 		for &run, i in runs {
 			if !run.busy {
-				if next < len(jobs) {
-					job := jobs[next]
-					run = {start_solver(all, job.p, i, job.pass), job, true}
-					next += 1
-					busy += 1
+				if next == len(jobs) {
+					continue
 				}
+				job := jobs[next]
+				next += 1
+				script := script_text(all, job.p, job.pass)
+				key := answer_key(all, script, job.pass)
+				if said, known := known_answer(all, key); known {
+					take_answers(job.p, said)
+					finish_job(all, jobs, provers, job)
+					continue
+				}
+				run = {start_solver(all, script, i, job.pass), job, true, key, time.tick_now()}
+				busy += 1
 				continue
 			}
 			_, err := os.process_wait(run.process, time.Millisecond)
@@ -426,24 +436,33 @@ solve_jobs :: proc(all: ^Prove, jobs: ^[dynamic]Job, provers: []^Prover) {
 			}
 			run.busy = false
 			busy -= 1
-			take_answers(all, run.job.p, i)
-			provers[run.job.at] = run.job.p
-			if after_answers(all, &run.job) {
-				append(jobs, run.job)
-			} else {
-				provers[run.job.at] = run.job.p
+			said, read_err := os.read_entire_file(answer_path(all, i), context.allocator)
+			if read_err != nil {
+				fail("cannot read what the solver said", read_err)
 			}
+			take_answers(run.job.p, string(said))
+			if run.job.p.complaint == "" && time.tick_since(run.since) < SURE_WITHIN {
+				keep_answer(all, i, run.key, string(said))
+			}
+			finish_job(all, jobs, provers, run.job)
 		}
 	}
 }
 
 @(private = "file")
-take_answers :: proc(all: ^Prove, p: ^Prover, i: int) {
-	said, err := os.read_entire_file(answer_path(all, i), context.allocator)
-	if err != nil {
-		fail("cannot read what the solver said", err)
+finish_job :: proc(all: ^Prove, jobs: ^[dynamic]Job, provers: []^Prover, done: Job) {
+	job := done
+	provers[job.at] = job.p
+	if after_answers(all, &job) {
+		append(jobs, job)
+	} else {
+		provers[job.at] = job.p
 	}
-	if complaint := read_answers(p, string(said)); complaint != "" && p.complaint == "" {
+}
+
+@(private = "file")
+take_answers :: proc(p: ^Prover, said: string) {
+	if complaint := read_answers(p, said); complaint != "" && p.complaint == "" {
 		p.complaint = complaint
 	}
 }
@@ -454,9 +473,8 @@ answer_path :: proc(all: ^Prove, i: int) -> string {
 }
 
 @(private = "file")
-start_solver :: proc(all: ^Prove, p: ^Prover, i: int, pass: Pass) -> os.Process {
+start_solver :: proc(all: ^Prove, text: string, i: int, pass: Pass) -> os.Process {
 	script := fmt.aprintf("%s/%d.smt2", all.folder, i)
-	text := script_text(all, p, pass)
 	if err := os.write_entire_file(script, transmute([]u8)text); err != nil {
 		fail("cannot write", script, err)
 	}

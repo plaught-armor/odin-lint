@@ -74,6 +74,8 @@ Prove :: struct {
 	folder:   string, // for the scripts
 	library:  string, // where Odin's own packages are
 	solver:   string,
+	solver_id: string, // tells one solver from another
+	answers:  string, // the folder of the answers that are kept
 	boxed:    map[i32]bool, // variables whose address is taken
 	aliases:  map[i32]Write, // of `for &x in`
 	parts:    map[i32]Part_Name, // of `x := &g.size[i]`
@@ -96,6 +98,8 @@ run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Fin
 	if err := os.make_directory(folder); err != nil && !os.exists(folder) {
 		fail("cannot make the folder", folder, err)
 	}
+	all.solver_id = solver_id(all.solver)
+	make_answers(all)
 	load_prove(all, sem)
 	todo: [dynamic]^PProc
 	for info in all.order {

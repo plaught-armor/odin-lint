@@ -119,6 +119,34 @@ git -C "$work/freed" -c user.name=t -c user.email=t@example.invalid commit -qm f
 echo "// more" >>"$work/freed/b.odin"
 expect "old use after free on an untouched line" silent "" "$work/freed/b.odin"
 
+project proved
+half() {
+	printf 'package a\n\n// requires: x >= 0\n// ensures: result <= x\nhalf :: proc(x: int) -> int {\n\treturn x / %s\n}\n' "$1" >"$work/proved/b.odin"
+}
+solver="${Z3:-$repo/build/z3/bin/z3}"
+solver="$(command -v "$solver" || command -v z3 || true)"
+if [ -n "$solver" ]; then
+	export Z3="$solver"
+	half 2
+	expect "contract holds" silent "" "$work/proved/b.odin"
+	half 0
+	expect "contract does not hold" block "b.odin:6:" "$work/proved/b.odin"
+	half "(x - 5)"
+	expect "contract holds for some only" block "for example with x = 5" "$work/proved/b.odin"
+	expect "contract broken in another file" block "b.odin:6:" "$work/proved/a.odin"
+	printf '// requires: x > 2\nbig :: proc(x: int) {}\n\nuse :: proc() {\n\tbig(1)\n}\n' >"$work/proved/part"
+	{ half 2; cat "$work/proved/b.odin" "$work/proved/part"; } >"$work/proved/c.new"
+	mv "$work/proved/c.new" "$work/proved/b.odin"
+	expect "callers without a contract are not looked at" silent "" "$work/proved/b.odin"
+	fake sleeper "sleep 5"
+	half 3
+	Z3="$work/sleeper" ODIN_PROVE_TIMEOUT=1 expect "proof too slow" note "within 1 seconds" "$work/proved/b.odin"
+else
+	echo "skip  proofs: no z3"
+fi
+half 2
+Z3="$work/none" expect "no solver" note "no z3" "$work/proved/b.odin"
+
 echo "text" >"$work/x.md"
 expect "not an Odin file" silent "" "$work/x.md"
 expect "file is gone" silent "" "$work/gone.odin"

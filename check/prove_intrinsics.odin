@@ -39,6 +39,22 @@ intrinsic_name :: proc(all: ^Prove, c: ^Check, call: ^ast.Call_Expr) -> (name: s
 	return name, true
 }
 
+// The name of an `intrinsics.count_ones(x)` or the like in a contract, which the compiler has not seen.
+bit_count_name :: proc(call: ^ast.Call_Expr) -> string {
+	selector, ok := call.expr.derived.(^ast.Selector_Expr)
+	if !ok || len(call.args) != 1 {
+		return ""
+	}
+	if pkg, is_name := selector.expr.derived.(^ast.Ident); !is_name || pkg.name != "intrinsics" && pkg.name != "bits" {
+		return ""
+	}
+	switch name := selector.field.name; name {
+	case "count_ones", "count_zeros", "count_trailing_zeros", "count_leading_zeros", "reverse_bits", "byte_swap":
+		return name
+	}
+	return ""
+}
+
 intrinsic_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string, want: ^PType) -> []Val {
 	switch name {
 	case "cpu_relax", "atomic_thread_fence", "atomic_signal_fence":
@@ -76,8 +92,11 @@ counted_bits :: proc(p: ^Prover, given: Val, name: string, node: ^ast.Node) -> V
 	if given.type.kind != .Int {
 		return refuse_proof(p, node, "the prover does not know `%s` of the type `%s`", name, given.type.name)
 	}
+	if name == "byte_swap" {
+		return {term = name_term(p, "Int", swapped_bytes(p, given), "swapped"), type = given.type}
+	}
 	v := unknown_val(p, given.type, "bits")
-	if name == "byte_swap" || name == "reverse_bits" {
+	if name == "reverse_bits" {
 		fact(p, fmt.aprintf("(= (= %s 0) (= %s 0))", v.term, given.term))
 		return v
 	}
@@ -92,12 +111,29 @@ counted_bits :: proc(p: ^Prover, given: Val, name: string, node: ^ast.Node) -> V
 	case "count_trailing_zeros":
 		fact(p, fmt.aprintf("(= (= %s %d) (= %s 0))", v.term, n, x))
 		fact(p, fmt.aprintf("(=> (< 0 %s) (and (<= (pow2_%d %s) %s) (bit %s %s)))", x, n, v.term, x, x, v.term))
+		fact(p, fmt.aprintf("(=> (not (= %s 0)) (= (mod (div %s (pow2_%d %s)) 2) 1))", x, x, n, v.term))
+		fact(p, fmt.aprintf("(= (= %s 0) (= (mod %s 2) 1))", v.term, x))
+		fact(p, fmt.aprintf("(=> (not (= %s 0)) (= (mod %s (pow2_%d %s)) 0))", x, x, n, v.term))
 	case "count_leading_zeros":
 		fact(p, fmt.aprintf("(= (= %s %d) (= %s 0))", v.term, n, x))
 		fact(p, fmt.aprintf("(=> (< %s 0) (= %s 0))", x, v.term))
 		fact(p, fmt.aprintf("(=> (< 0 %s) (and (<= (pow2_%d (- %d %s)) %s) (< %s (pow2_%d (- %d %s)))))", x, n, n - 1, v.term, x, x, n, n, v.term))
 	}
 	return v
+}
+
+// The bytes of a whole number in the opposite order.
+@(private = "file")
+swapped_bytes :: proc(p: ^Prover, given: Val) -> string {
+	x, last := name_term(p, "Int", given.term, "of"), int(given.type.bits) - 8
+	b := strings.builder_make()
+	strings.write_string(&b, "(+ 0")
+	for at := 0; at <= last; at += 8 {
+		// `div` rounds down, so this is right for numbers below zero too.
+		fmt.sbprintf(&b, " (* (mod (div %s %s) 256) %s)", x, power_text(uint(at)), power_text(uint(last - at)))
+	}
+	strings.write_string(&b, ")")
+	return wrapped(strings.to_string(b), given.type)
 }
 
 // Sums that stop at the end of the type, or say that they went past it.
@@ -114,7 +150,7 @@ checked_sum :: proc(p: ^Prover, x, y: Val, name: string, node: ^ast.Node) -> []V
 	}
 	fits := name_term(p, "Bool", in_type(x.type, exact, "0"), "fits")
 	v := unknown_val(p, x.type, "sum")
-	fact(p, fmt.aprintf("(=> %s (= %s %s))", fits, v.term, exact))
+	fact(p, fmt.aprintf("(= %s (ite %s %s %s))", v.term, fits, exact, wrapped(exact, x.type)))
 	vals := make([]Val, 2)
 	vals[0], vals[1] = v, {term = negated(fits), type = ptype_of(p.types, "bool")}
 	return vals

@@ -363,8 +363,14 @@ in_type :: proc(type: ^PType, term, next: string) -> string {
 		b := strings.builder_make()
 		// Memory that was only cleared holds a zero, member or not.
 		fmt.sbprintf(&b, "(or (= %s 0)", term)
+		values: map[i128]bool
 		for _, value in type.members {
-			fmt.sbprintf(&b, " (= %s %s)", term, int_text(value))
+			values[value] = true
+		}
+		for value in sorted_keys(values) { // in the same order in every run, see prove_answers.odin
+			if value != 0 {
+				fmt.sbprintf(&b, " (= %s %s)", term, int_text(value))
+			}
 		}
 		strings.write_string(&b, ")")
 		return strings.to_string(b)

@@ -2,13 +2,15 @@
 # PostToolUse hook (matcher: Edit|Write). After a .odin file is written, type
 # checks its package and feeds failures back to the model as a blocking reason.
 #
-# Three passes:
+# Four passes:
 #   1. Plain check. Every compile error in the package blocks, whichever file it
 #      is in: an edit here can break a caller there.
 #   2. Strict vet. Only findings on lines changed since HEAD block, so older code
 #      does not. A new or untracked file is held to it in full.
 #   3. odin-lint, on the same lines: what the compiler accepts but should not,
 #      such as memory used after `free`.
+#   4. Proof, only in a package that has contracts (`// requires:`, `// ensures:` or `// prove` above a procedure).
+#      Everything that cannot be proved blocks, whichever line it is on: an edit here can break a promise there.
 #
 # A folder of standalone programs (more than one `main`, or mixed package names) is
 # not a package. There the file is checked by itself, as `odin build -file` would.
@@ -22,7 +24,8 @@
 # A gate that cannot run says so in a systemMessage and lets the edit through.
 # It never passes in silence.
 #
-# Env: ODIN picks the compiler, ODIN_LINT the checker (build/odin-lint here). ODIN_CHECK_TIMEOUT is seconds per pass (20).
+# Env: ODIN picks the compiler, ODIN_LINT the checker (build/odin-lint here). ODIN_CHECK_TIMEOUT is seconds per pass (20),
+# ODIN_PROVE_TIMEOUT those for the proof (20). Z3 picks the solver; without it, build/z3/bin/z3 here or the z3 on PATH.
 
 set -u
 
@@ -173,10 +176,39 @@ fi
 out="$(timeout "${ODIN_CHECK_TIMEOUT:-20}" "$lint" "$semantics" -json 2>&1)"
 rc=$?
 case "$rc" in
-0) exit 0 ;;
-1) ;;
+0 | 1) ;;
 *) note "odin-lint exited $rc: ${out:0:300}" ;;
 esac
-found="$(show "$on_changed_lines")"
-[ -n "$found" ] && block "$found"
-exit 0
+if [ "$rc" -eq 1 ]; then
+	found="$(show "$on_changed_lines")"
+	[ -n "$found" ] && block "$found"
+fi
+
+# --- pass 4: proof ---
+case "$file" in *_test.odin) exit 0 ;; esac
+sources=("$file")
+[ "$target" = "$pkg" ] && mapfile -t sources < <(find "$pkg" -maxdepth 1 -name '*.odin' ! -name '*_test.odin')
+grep -qE '^[[:space:]]*// (requires:|ensures:|prove[[:space:]]*$)' "${sources[@]}" || exit 0
+exec 9>&- # a proof can take long, and other files need not wait for it
+home="$(dirname "$(realpath "$0")")/../.."
+solver="${Z3:-}"
+[ -z "$solver" ] && [ -x "$home/build/z3/bin/z3" ] && solver="$home/build/z3/bin/z3"
+solver="$(command -v "${solver:-z3}")" || note "it compiles, but its contracts were not proved: there is no z3, see README.md"
+collections=()
+for flag in "${flags[@]}"; do
+	case "$flag" in -collection:*) collections+=("$flag") ;; esac
+done
+limit="${ODIN_PROVE_TIMEOUT:-20}"
+by_hand="LINT_ARGS=-prove $(realpath "$home")/lint.sh $target"
+out="$(ODIN="$odin" ODIN_LINT="$lint" Z3="$solver" LINT_ARGS=-prove timeout "$limit" nice -n 10 "$home/lint.sh" "$target" "${collections[@]}" 2>&1)"
+rc=$?
+case "$rc" in
+0) exit 0 ;;
+1) ;;
+124) note "it compiles, but its contracts were not proved within $limit seconds. What was proved is remembered, so the next edit gets further. Without a limit: $by_hand" ;;
+*) note "it compiles, but its contracts were not proved: ${out:0:300}" ;;
+esac
+found="$(grep -F '[prove]' <<<"$out")"
+total="$(wc -l <<<"$found")"
+[ "$total" -gt "$MAX_SHOWN" ] && found="$(head -"$MAX_SHOWN" <<<"$found")"$'\n'"... and $((total - MAX_SHOWN)) more"
+block "$found"$'\n'"To see it again: $by_hand"

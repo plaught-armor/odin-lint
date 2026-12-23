@@ -14,6 +14,8 @@ INTS = {"int": (64, 1), "i64": (64, 1), "u64": (64, 0), "i32": (32, 1), "u32": (
 FLOATS = ["f32", "f64"]
 SETS = {"Few": (0, 8), "Many": (-3, 40)} # the first member, and how many there can be
 
+ROUGH = "count_ones|count_zeros|reverse_bits" # the prover knows only a little about these
+
 
 class Maker:
     def __init__(self, rng, number, others):
@@ -119,6 +121,8 @@ class Maker:
         bits, signed = INTS[type]
         if type == "int" and r.random() < 0.08:
             return f"card({self.expr(r.choice(list(SETS)), deep - 1)})"
+        if r.random() < 0.1:
+            return self.intrinsic(type, a, deep)
         kind = r.random()
         if kind < 0.35:
             return f"({a} {r.choice(['+', '-', '*'])} {self.expr(type, deep - 1)})"
@@ -137,6 +141,36 @@ class Maker:
         if kind < 0.96:
             return f"({self.expr('bool', deep - 1)} ? {a} : {self.expr(type, deep - 1)})"
         return f"(-{a})" if signed else f"(~{a})"
+
+    def intrinsic(self, type, a, deep):
+        r = self.rng
+        kind = r.random()
+        if kind < 0.6:
+            what = r.choice(["count_ones", "count_zeros", "count_trailing_zeros", "count_leading_zeros", "byte_swap", "reverse_bits"])
+            if what == "byte_swap" and INTS[type][0] == 8:
+                what = "count_ones"
+            return f"intrinsics.{what}({a})"
+        return f"intrinsics.saturating_{r.choice(['add', 'sub'])}({a}, {self.expr(type, deep - 1)})"
+
+    def checked(self):
+        """The two results of a sum that says whether it fits."""
+        r = self.rng
+        type = r.choice(list(INTS))
+        name, over = self.name("v"), self.name("v")
+        self.put(f"{name}, {over} := intrinsics.overflow_{r.choice(['add', 'sub', 'mul'])}({self.expr(type, 1)}, {self.expr(type, 1)})")
+        self.put(f"_, _ = {name}, {over}")
+        self.scopes[-1] += [(name, type, True), (over, "bool", True)]
+
+    def lend_part(self):
+        """A call that gets a slice of an array, which may be in something bigger."""
+        r = self.rng
+        arrays = [n for n in self.known("[4]int", True) if n != "table"] + [f"{n}.cells" for n in self.known("Nest", True)]
+        if not arrays:
+            return
+        low = r.randrange(3)
+        callee = r.choice(["fill", "shift_often"])
+        high = low + 2 if callee == "shift_often" else r.randint(low + 1, 4)
+        self.put(f"{callee}({r.choice(arrays)}[{low}:{high}], {self.expr('int', 1)})")
 
     def index(self):
         return f"{self.rng.choice(self.known('u8'))} % 2"
@@ -158,7 +192,8 @@ class Maker:
         pointers = self.known("^Pair")
         if type == "Pair":
             return pairs + [f"{n}^" for n in pointers]
-        return [f"{n}.{f}" for n in self.known("Pair", True) + pairs + pointers for f in "xy"]
+        cells = [f"{n}.cells[{at}]" for n in self.known("Nest", True) for at in range(4)]
+        return [f"{n}.{f}" for n in self.known("Pair", True) + pairs + pointers for f in "xy"] + cells
 
     def lend(self):
         """A call that gets the addresses of two pieces."""
@@ -260,8 +295,8 @@ class Maker:
     def statement(self):
         r = self.rng
         kind = r.random()
-        if r.random() < 0.15:
-            self.lend()
+        if r.random() < 0.2:
+            r.choice([self.lend, self.lend, self.lend_part, self.lend_part, self.checked])()
         elif self.depth > 3 or kind < 0.35:
             self.declare() if r.random() < 0.6 else self.assign()
         elif kind < 0.62:
@@ -346,6 +381,7 @@ class Maker:
 
 HEADER = """package fuzz
 
+import "base:intrinsics"
 import "core:fmt"
 
 Pair :: struct {
@@ -355,6 +391,7 @@ Pair :: struct {
 Nest :: struct {
 	inner: Pair,
 	list:  [3]Pair,
+	cells: [4]int,
 }
 
 // wraps: made up
@@ -375,6 +412,21 @@ mix_often :: proc(p, q: ^int, by: int) {
 trade :: proc(p, q: ^Pair, by: int) {
 	p^, q^ = q^, p^
 	q.y = by
+}
+
+// wraps: made up
+fill :: proc(xs: []int, by: int) {
+	xs[0] += by
+	xs[len(xs) - 1] = by
+}
+
+// requires: len(xs) == 2
+// ensures: xs[0] == by && xs[1] == old(xs[0])
+shift_often :: proc(xs: []int, by: int) {
+	xs[1] = xs[0]
+	for _ in 0 ..< 3 {
+		xs[0] = by
+	}
 }
 
 Few :: bit_set[0 ..< 8]
@@ -442,7 +494,7 @@ def main():
         write(f"{base}/{name}", package(makers, results, claim))
         runs[name] = prove(f"{base}/{name}")
     said = {name: run.communicate()[0] for name, run in runs.items()}
-    tally = {"proved": 0, "broken": 0, "undecided": 0, "lost in a loop": 0, "overlapping": 0, "refuted": 0, "not understood": 0, "false proofs": 0}
+    tally = {"proved": 0, "broken": 0, "undecided": 0, "lost in a loop": 0, "overlapping": 0, "roughly known": 0, "refuted": 0, "not understood": 0, "false proofs": 0}
     undecided = []
     for name, text in said.items():
         for number in range(count):
@@ -469,6 +521,8 @@ def main():
                 undecided.append(f"g{number}")
             elif number % 3 == 0:
                 tally["lost in a loop"] += 1
+            elif any(re.search(ROUGH, "\n".join(m.lines)) for m in makers[max(0, number - 9):number + 1]):
+                tally["roughly known"] += 1
             else:
                 tally["refuted"] += 1
                 print(f"  refuted: {lines[0].split('/')[-1][:220]}")

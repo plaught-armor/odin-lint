@@ -987,6 +987,9 @@ spec_call :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> Val {
 	}
 	ident, ok := call.expr.derived.(^ast.Ident)
 	if !ok {
+		if name := bit_count_name(call); name != "" {
+			return intrinsic_vals(p, call, name, want)[0]
+		}
 		return refuse_proof(p, call, "a contract can call only procedures of its own package")
 	}
 	switch ident.name {

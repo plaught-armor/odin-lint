@@ -117,3 +117,26 @@ adds_or_not :: proc(xs: ^[dynamic]int) -> bool {
 	assert(xs[len(xs) - 1] == 4)
 	return true
 }
+
+// ensures: result == 0x3412
+swaps_bytes :: proc() -> u16 {
+	x: u16 = 0x1234
+	return intrinsics.byte_swap(x)
+}
+
+// ensures: intrinsics.byte_swap(result) == x
+swaps_back :: proc(x: i16) -> i16 {
+	return intrinsics.byte_swap(x)
+}
+
+// ensures: result == 3
+zeros_below :: proc() -> int {
+	x := -8
+	return intrinsics.count_trailing_zeros(x)
+}
+
+// ensures: sum == 4 && too_big
+goes_round :: proc() -> (sum: u8, too_big: bool) {
+	x: u8 = 250
+	return intrinsics.overflow_add(x, 10)
+}

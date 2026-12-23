@@ -96,6 +96,7 @@ Prover :: struct {
 	declared:  map[string]bool, // first values of globals and heaps
 	epochs:    int, // how many there are
 	addresses: [dynamic]string, // of globals
+	globals:   map[i32]int, // their numbers in the script, in the order in which they are met
 	first_next: string, // `next` at the start: every older object is below it
 	bound:     [dynamic]string, // variables of the quantifiers around this
 	uses:      ^[dynamic]Bound_Use, // where the elements that a quantifier speaks of are noted
@@ -177,10 +178,19 @@ set_heap :: proc(p: ^Prover, elem: ^PType, term: string) {
 	p.state.heaps[elem.name] = name_term(p, heap_sort(elem), term, "heap")
 }
 
+// A name that no other global has, and that stays the same when something else in the program changes, so that answers
+// of the solver can be used again.
+@(private = "file")
+global_label :: proc(p: ^Prover, index: i32) -> string {
+	if index not_in p.globals {
+		p.globals[index] = len(p.globals) + 1
+	}
+	return fmt.aprintf("%s %d", entity(p.c, index).name, p.globals[index])
+}
+
 first_global :: proc(p: ^Prover, epoch: ^Epoch, index: i32) -> Val {
-	e := entity(p.c, index)
 	type := ptype_of(p.types, entity_type(p.c, index))
-	return {term = first_term(p, epoch, fmt.aprintf("global %s %d", e.name, index), type.sort), type = type}
+	return {term = first_term(p, epoch, fmt.aprintf("global %s", global_label(p, index)), type.sort), type = type}
 }
 
 /*
@@ -188,7 +198,7 @@ The object of a global whose address is taken. It is older than anything that th
 came from outside may point to it.
 */
 global_object :: proc(p: ^Prover, index: i32) -> string {
-	name := smt_name("address of ", fmt.aprintf("%s %d", entity(p.c, index).name, index))
+	name := smt_name("address of ", global_label(p, index))
 	if name not_in p.declared {
 		p.declared[name] = true
 		write(p, "(declare-const %s Int)", name)

@@ -32,6 +32,7 @@ case " ${LINT_ARGS:-} " in *" -strict "* | *" -prove "* | *" -prove:all "*)
 		done
 	fi ;;
 esac
+[ -z "${Z3:-}" ] && [ -x "$here/build/z3/bin/z3" ] && export Z3="$here/build/z3/bin/z3"
 # One of 16 files that are reused, so nothing has to be deleted. The lock keeps two runs from sharing one. Proofs take
 # long, so they have files of their own: nothing else waits for them.
 case " ${LINT_ARGS:-} " in *" -prove"*) kind=prove ;; *) kind=semantics ;; esac
