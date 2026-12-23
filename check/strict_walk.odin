@@ -1155,7 +1155,7 @@ leave_with_error :: proc(w: ^Walker, err: Value, node: ^ast.Node) {
 			at    = events,
 		}
 		if r.entity >= 0 && i + 1 < len(values) {
-			values[i] = read_spots(w, {{r.entity, ""}}, r.type, node)
+			values[i] = named_result(w, r, node)
 		}
 	}
 	if len(values) > 0 {
@@ -1246,7 +1246,11 @@ binary_value :: proc(w: ^Walker, n: ^ast.Binary_Expr, want: string) -> Value {
 		value_of(w, n.right)
 		w.s = join_state(w, without, w.s)
 		return plain("bool")
-	case .Cmp_Eq, .Not_Eq, .Lt, .Gt, .Lt_Eq, .Gt_Eq, .In, .Not_In:
+	case .Cmp_Eq, .Not_Eq:
+		left := value_of(w, n.left)
+		value_of(w, n.right, left.type) // so that `x == {}` knows what {} is
+		return plain("bool")
+	case .Lt, .Gt, .Lt_Eq, .Gt_Eq, .In, .Not_In:
 		value_of(w, n.left)
 		value_of(w, n.right)
 		return plain("bool")
@@ -1279,13 +1283,18 @@ part_type :: proc(w: ^Walker, type: string, i: int, field: ^ast.Expr) -> (part: 
 	if strings.has_prefix(t, "[") || strings.has_prefix(t, "map[") {
 		return element_type(t), false
 	}
+	differs: bool
 	for fields in w.types.structs[base_name(type)] {
 		for f, k in fields {
 			if field != nil ? text_of(w.c, field) == f.name : k == i {
+				differs ||= part != "" && (part != f.type || static != f.static)
 				part = f.type
 				static = f.static
 			}
 		}
+	}
+	if differs {
+		part, static = "", false // types of the same name, in other scopes or packages
 	}
 	if field != nil {
 		if exact := entity_type(w.c, entity_at(w.c, field.pos.offset)); exact != "" {

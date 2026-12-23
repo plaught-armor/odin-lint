@@ -21,6 +21,7 @@ package odin_lint
 import "core:fmt"
 import "core:odin/ast"
 import "core:odin/tokenizer"
+import "core:path/filepath"
 import "core:strings"
 import tf "core:odin/tool-format"
 
@@ -91,6 +92,7 @@ Param :: struct {
 	entity:   i32, // -1 for a result without a name
 	type:     string,
 	variadic: bool,
+	unused:   bool, // a named result that the body never mentions: it stays empty
 }
 
 // Where something is declared. All instances of a generic procedure share it.
@@ -139,13 +141,13 @@ Change :: struct {
 	why:   string,
 }
 
-// Where break and continue go.
 // Whether the way there passes a union before any pointer: a new value may be of another type.
 in_union :: proc(path: string) -> bool {
 	until := strings.index_byte(path, '^')
 	return strings.contains(path[:until] if until >= 0 else path, "!")
 }
 
+// Where break and continue go.
 Target_Kind :: enum {
 	Label, // left only by its name
 	Switch,
@@ -258,6 +260,21 @@ TRUSTED_CORE := []string {
 	"core:time", "core:mem", "base:intrinsics", "base:builtin", "core:bits", "core:testing",
 }
 
+// Whether the package at `path`, relative to the file of `c`, is one of those checked in this run.
+@(private = "file")
+is_checked_folder :: proc(s: ^Strict, c: ^Check, path: string) -> bool {
+	folder, err := filepath.join({filepath.dir(c.sem.files[c.exported.file]), path}, context.allocator)
+	if err != nil {
+		return false
+	}
+	for other in s.checks {
+		if filepath.dir(other.sem.files[other.exported.file]) == folder {
+			return true
+		}
+	}
+	return false
+}
+
 @(private = "file")
 check_declarations :: proc(s: ^Strict, c: ^Check) {
 	for import_decl in c.file.imports {
@@ -269,6 +286,7 @@ check_declarations :: proc(s: ^Strict, c: ^Check) {
 		for name in TRUSTED_CORE {
 			known ||= path == name || strings.has_prefix(path, name) && path[len(name)] == '/' && name != "core:mem"
 		}
+		known ||= !strings.contains(path, ":") && is_checked_folder(s, c, path)
 		if !known {
 			refuse(s, c, import_decl.pos, "%s is not checked: mark the import `// trusted: reason` if it only borrows what it is given", path)
 		}
@@ -348,6 +366,9 @@ collect_strict_procs :: proc(s: ^Strict, c: ^Check) {
 		p^ = {c = c, name = name, lit = lit}
 		p.params = params_of(c, lit.type.params)
 		p.results = params_of(c, lit.type.results)
+		for &result in p.results {
+			result.unused = result.entity >= 0 && !mentions(c, lit.body, result.entity)
+		}
 		p.summary.results = make([]Result, len(p.results))
 		s.lits[lit] = p
 		if e := entity(c, index) or_else nil; e != nil {
@@ -394,7 +415,7 @@ params_of :: proc(c: ^Check, list: ^ast.Field_List) -> []Param {
 	}
 	for field in list.list {
 		if len(field.names) == 0 {
-			append(&params, Param{"", -1, written_type(c, field.type), false})
+			append(&params, Param{type = written_type(c, field.type), entity = -1})
 		}
 		for name in field.names {
 			at := name
@@ -413,7 +434,7 @@ params_of :: proc(c: ^Check, list: ^ast.Field_List) -> []Param {
 			if variadic && !strings.has_prefix(type, "[]") {
 				type = fmt.aprintf("[]%s", strings.trim_prefix(type, ".."))
 			}
-			append(&params, Param{text_of(c, at), text_of(c, at) == "_" ? -1 : index, type, variadic})
+			append(&params, Param{name = text_of(c, at), entity = text_of(c, at) == "_" ? -1 : index, type = type, variadic = variadic})
 		}
 	}
 	return params[:]
@@ -1025,6 +1046,37 @@ walk_proc :: proc(s: ^Strict, p: ^Strict_Proc) {
 	}
 }
 
+// What a named result holds.
+named_result :: proc(w: ^Walker, r: Param, node: ^ast.Node) -> Value {
+	if r.unused {
+		return {type = r.type, empty = true, at = len(w.events)}
+	}
+	return read_spots(w, {{r.entity, ""}}, r.type, node)
+}
+
+@(private = "file")
+mentions :: proc(c: ^Check, body: ^ast.Stmt, index: i32) -> bool {
+	Search :: struct {
+		c:     ^Check,
+		index: i32,
+		found: bool,
+	}
+	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+		if node == nil {
+			return nil
+		}
+		k := (^Search)(v.data)
+		if ident, is_ident := node.derived.(^ast.Ident); is_ident && entity_at(k.c, ident.pos.offset) == k.index {
+			k.found = true
+		}
+		return v
+	}
+	k := Search{c, index, false}
+	v := ast.Visitor{visit, &k}
+	ast.walk(&v, body)
+	return k.found
+}
+
 // What happens at a return, or at the end of the body.
 leave_proc :: proc(w: ^Walker, values: []Value, node: ^ast.Node) {
 	strict_defers(w, 0)
@@ -1032,7 +1084,7 @@ leave_proc :: proc(w: ^Walker, values: []Value, node: ^ast.Node) {
 	if len(values) == 0 && len(w.p.results) > 0 && w.p.results[0].entity >= 0 {
 		named := make([]Value, len(w.p.results))
 		for r, i in w.p.results {
-			named[i] = read_spots(w, {{r.entity, ""}}, r.type, node)
+			named[i] = named_result(w, r, node)
 		}
 		results = named
 	}

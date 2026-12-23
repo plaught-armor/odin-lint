@@ -169,7 +169,9 @@ bind :: proc(w: ^Walker, bound: ^map[string]string, pattern, type: string) {
 		}
 		pattern = pattern[slash + 1:]
 	}
-	if strings.has_prefix(pattern, "[") {
+	if strings.has_prefix(pattern, "matrix[") {
+		bind(w, bound, element_type(pattern[len("matrix"):]), element_type(strings.trim_prefix(shape(w, type), "matrix")))
+	} else if strings.has_prefix(pattern, "[") {
 		bind(w, bound, element_type(pattern), element_type(shape(w, type)))
 	}
 }

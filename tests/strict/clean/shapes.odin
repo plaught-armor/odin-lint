@@ -3,6 +3,7 @@ package clean
 
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 
@@ -269,4 +270,20 @@ per_frame :: proc() {
 	line := fmt.tprintf("%d", 4)
 	fmt.println(line, len(line))
 	free_all(context.temp_allocator)
+}
+
+Trail :: struct {
+	from, to: [8]Vec,
+	n:        int,
+}
+
+// The first return gives back results that nothing set.
+trail_ends :: proc(t: ^Trail, dt: f32) -> (from, to: []Vec) {
+	if dt <= 0 {return}
+	return t.from[:t.n], t.to[:t.n]
+}
+
+flatness :: proc(m: matrix[3, 3]f32, v: Vec) -> f32 {
+	if v == {} {return 0}
+	return abs(linalg.determinant(m))
 }

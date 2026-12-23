@@ -41,8 +41,11 @@ kind_of :: proc(t: ^Strict_Types, type: string) -> Kind {
 	if kind, known := t.kinds[type]; known {
 		return kind
 	}
+	// Two packages can use the same names the other way round, so that X holds a Y and Y holds an X. Neither is known then.
+	name := strings.clone(type)
+	t.kinds[name] = .Unknown
 	kind := find_kind(t, type)
-	t.kinds[strings.clone(type)] = kind
+	t.kinds[name] = kind
 	return kind
 }
 

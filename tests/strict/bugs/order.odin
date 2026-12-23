@@ -264,3 +264,12 @@ part_of_param_by_value :: proc(p: Points_In) -> []u8 {
 	b := p.data[1:]
 	return b // want
 }
+
+// Set on one way only, so what it returns has two kinds of owner.
+set_by_name :: proc(s: ^Store, fresh: bool) -> (out: []Item) {
+	if fresh {
+		out = make([]Item, 4)
+		return // want
+	}
+	return s.items[:] // want
+}
