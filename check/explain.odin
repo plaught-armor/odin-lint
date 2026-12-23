@@ -851,7 +851,50 @@ collection_dir :: proc(x: ^Explain, file, path: string) -> (dir: string, ok: boo
 			return join_path(c.path, rest), true
 		}
 	}
-	return
+	base := guess_collection(file, name) or_return
+	return join_path(base, rest), true
+}
+
+// The folder that collection `name` most likely stands for when nothing says so: the nearest one above `file` that is
+// called `name`, or that itself holds the packages. Every import of the collection in `file` must lead to a folder there.
+guess_collection :: proc(file, name: string) -> (base: string, ok: bool) {
+	data, err := os.read_entire_file(file, context.allocator)
+	if err != nil {
+		return
+	}
+	paths: [dynamic]string
+	start := fmt.tprintf("\"%s:", name)
+	for line in strings.split_lines(string(data)) {
+		if !strings.has_prefix(strings.trim_space(line), "import") {
+			continue
+		}
+		if at := strings.index(line, start); at >= 0 {
+			rest := line[at + len(start):]
+			if end := strings.index_byte(rest, '"'); end > 0 {
+				append(&paths, rest[:end])
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return
+	}
+	at := filepath.dir(file)
+	for {
+		for dir in ([]string{join_path(at, name), at}) {
+			all := true
+			for path in paths {
+				all &&= os.is_directory(join_path(dir, path))
+			}
+			if all {
+				return dir, true
+			}
+		}
+		up := filepath.dir(at)
+		if up == at || up == "." {
+			return
+		}
+		at = up
+	}
 }
 
 import_path :: proc(x: ^Explain, dir: string) -> string {
@@ -947,7 +990,7 @@ explain_no_package :: proc(x: ^Explain, e: Compile_Error, path: string) {
 	}
 }
 
-// Says which flag was missing: from ols.json, or else from a script above the file that passes it.
+// Says which flag was missing: from ols.json, from the folders above the file, or else from a script there that passes it.
 explain_collection :: proc(x: ^Explain, e: Compile_Error) {
 	name := quoted(e.message, 0)
 	for c in ols_collections(filepath.dir(e.file)) {
@@ -955,6 +998,10 @@ explain_collection :: proc(x: ^Explain, e: Compile_Error) {
 			add_help(x, e, "pass -collection:%s=%s", name, c.path)
 			return
 		}
+	}
+	if base, ok := guess_collection(e.file, name); ok {
+		add_help(x, e, "pass -collection:%s=%s", name, base)
+		return
 	}
 	flag := fmt.tprintf("-collection:%s=", name)
 	at := filepath.dir(e.file)

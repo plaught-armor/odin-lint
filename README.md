@@ -10,6 +10,7 @@ correct, so the score below shows how far this gets and what is still missed.
 | Path | What it does |
 |---|---|
 | `integrations/claude-code/odin-check.sh` | Claude Code hook. Checks the package after every `.odin` edit and hands failures back to the model. |
+| `integrations/claude-code/odin-check-shell.sh` | Claude Code hook. The same check for `.odin` files that a shell command wrote. |
 | `integrations/claude-code/odin-explain.sh` | Claude Code hook. Adds help to Odin errors in the output of a shell command. |
 | `check/` | The checker itself, `odin-lint`: bugs the compiler accepts. Built by `build.sh`, run on a package by `lint.sh PATH`. |
 | `checked.sh` | Builds, runs or tests a package with arithmetic that panics when the result does not fit. |
@@ -151,7 +152,8 @@ help: game.odin:40,44: follows from another error, fix that one first
 ```
 
 Everything it names is looked up in the source, so it exists in the version in use. It reads the plain output and that of
-`-json-errors`, from a file or from standard input. Collections come from `ols.json` or `-collection:NAME=DIR`.
+`-json-errors`, from a file or from standard input. Collections come from `ols.json`, `-collection:NAME=DIR` or the
+folders above the file.
 
 To measure it, real code was broken in five ways that AI sessions break it (a wrong field, a wrong name, an argument left
 out, a missing import, a method call). Of 553 broken programs, the compiler's own message held the answer for 205, and
@@ -208,12 +210,28 @@ For help with errors from shell commands, link `odin-explain.sh` the same way an
 }
 ```
 
-A project with its own collections lists them in an `ols.json` at its root. Without
-that the hook reports that it could not check the file.
+`odin-check.sh` hears only of the Edit and Write tools. Models also write files with a Python script, `sed -i` or a
+here-document, and in some projects that is nearly every edit. For those, link `odin-check-shell.sh` beside it and add:
+
+```json
+{
+  "matcher": "Bash",
+  "hooks": [
+    {"type": "command", "command": "bash \"$HOME/.claude/hooks/odin-check-shell.sh\"", "timeout": 90}
+  ]
+}
+```
+
+It costs 15 to 45 ms on a command that wrote no Odin, and a second or two on one that did. Its header says which files
+it cannot find.
+
+Collections come from an `ols.json` above the file. One that is not listed there is looked for in the folders above:
+`wire:codec` is `wire/codec`, or else `codec`, in the nearest of them that has every package the file imports from
+`wire`. If there is none, the hook reports that it could not check the file.
 
 ## Tests in your project
 
-The hook sees only the Edit and Write tools, not a file changed by a shell command. So
+The hooks see only Claude's own edits, and hold only changed lines to the strict flags. So
 a project's test script should use the same flags, and fail on leaks:
 
 ```sh

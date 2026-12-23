@@ -15,6 +15,7 @@
 #
 # Collections come from the nearest ols.json above the file, the same file the
 # language server reads: {"collections": [{"name": "wire", "path": "wire"}]}
+# Any other is looked for in the folders above the file, see guess_collection in check/explain.odin.
 #
 # Errors inside Odin's own folders never block, as no edit here can fix them.
 #
@@ -83,8 +84,11 @@ lint="${ODIN_LINT:-$(dirname "$(realpath "$0")")/../../build/odin-lint}"
 # It only adds to a report, so any trouble here leaves the report as it is.
 helps() {
 	[ -x "$lint" ] || return 0
-	local text
-	text="$(timeout 10 "$lint" -explain <<<"$out" 2>/dev/null)" && [ -n "$text" ] && printf '\n%s' "$text"
+	local text flag collections=()
+	for flag in "${flags[@]}"; do
+		case "$flag" in -collection:*) collections+=("$flag") ;; esac
+	done
+	text="$(timeout 10 "$lint" -explain "${collections[@]}" <<<"$out" 2>/dev/null)" && [ -n "$text" ] && printf '\n%s' "$text"
 	return 0
 }
 
@@ -112,6 +116,17 @@ show() {
 
 # --- pass 1: compile errors, whole package ---
 check
+# A package can need a collection that only shows once another is known.
+for _ in 1 2 3 4; do
+	grep -q 'Unknown library collection' <<<"$out" && [ -x "$lint" ] || break
+	found="$(timeout 10 "$lint" -explain <<<"$out" 2>/dev/null | sed -n 's/^help: .*pass \(-collection:[A-Za-z_0-9]*=.*\)$/\1/p' | sort -u)"
+	[ -n "$found" ] || break
+	while IFS= read -r flag; do
+		case " ${flags[*]} " in *" ${flag%%=*}="*) break 2 ;; esac # already passed, and it did not help
+		flags+=("$flag")
+	done <<<"$found"
+	check
+done
 if grep -qE "Redeclaration of 'main'|Different package name" <<<"$out"; then
 	target="$file"
 	flags+=(-file)

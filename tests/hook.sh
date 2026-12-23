@@ -78,6 +78,16 @@ expect "collection not listed" note "missing from ols.json" "$work/coll/b.odin"
 echo '{"collections": [{"name": "mine", "path": "lib"}]}' >"$work/coll/ols.json"
 expect "collection from ols.json" silent "" "$work/coll/b.odin"
 
+project found
+mkdir -p "$work/found/wire/codec" "$work/found/wire/bits" "$work/found/app"
+printf 'package bits\n\nX :: 1\n' >"$work/found/wire/bits/bits.odin"
+printf 'package codec\n\nimport "wire:bits"\nimport "top:app"\n\nX :: bits.X\nZ :: app.Z\n' >"$work/found/wire/codec/codec.odin"
+printf 'package app\n\nZ :: 1\n' >"$work/found/app/app.odin"
+printf 'package a\n\nimport "wire:codec"\n\nY :: codec.X\n' >"$work/found/b.odin"
+expect "collections found by their folders" silent "" "$work/found/b.odin"
+printf 'package a\n\nimport "wire:codec"\n\nY :: codec.Q\n' >"$work/found/b.odin"
+expect "error behind a found collection" block "b.odin:5:" "$work/found/b.odin"
+
 project programs
 printf 'package a\n\nmain :: proc() {}\n' >"$work/programs/b.odin"
 printf 'package a\n\nmain :: proc() {}\n' >"$work/programs/c.odin"
