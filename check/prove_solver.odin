@@ -48,7 +48,7 @@ Answer :: enum {
 // One million is about a third of a second. The clock is only for questions that hang.
 STEPS :: 30_000_000
 GUESS_STEPS :: 2_000_000
-EXACT_STEPS :: 6_000_000
+EXACT_STEPS :: 15_000_000
 MOST_MILLISECONDS :: 60_000
 // Of one procedure. Exact floats get less: what they do not settle in seconds they seldom settle in minutes.
 MOST_SECONDS := [Pass]int {
@@ -386,44 +386,34 @@ has_floats :: proc(p: ^Prover) -> bool {
 	return strings.contains(strings.to_string(p.out), "FloatingPoint")
 }
 
-// Runs one solver for each of the procedures. The questions left open without knowing floats are asked once more, except
-// guesses: a loop that needs such a one is rare.
-solve_all :: proc(all: ^Prove, provers: []^Prover) {
-	easy, hard: [dynamic]^Prover
-	for p in provers {
-		append(has_floats(p) ? &easy : &hard, p)
-	}
-	solve_pass(all, easy[:], .Abstract)
-	for p in easy {
-		open := false
-		for &q in p.questions {
-			if q.answer != .Proved {
-				q.answer, q.example = .None, ""
-				open ||= q.kind != .Guess
-			}
-		}
-		if open {
-			append(&hard, p)
-		}
-	}
-	solve_pass(all, hard[:], .Exact)
+// A procedure on its way through the solver.
+Job :: struct {
+	info:     ^PProc,
+	at:       int, // in the list of all procedures
+	p:        ^Prover,
+	pass:     Pass,
+	guessing: bool,
+	round:    int, // of guessing
+	dropped:  map[string]bool, // guesses that do not hold
 }
 
 // Several at a time; the next one starts as soon as one is done.
-@(private = "file")
-solve_pass :: proc(all: ^Prove, provers: []^Prover, pass: Pass) {
+solve_jobs :: proc(all: ^Prove, jobs: ^[dynamic]Job, provers: []^Prover) {
 	Run :: struct {
 		process: os.Process,
-		p:       ^Prover, // nil: nothing runs here
+		job:     Job,
+		busy:    bool,
 	}
 	runs: [MOST_SOLVERS]Run
-	next, done := 0, 0
-	for done < len(provers) {
+	next, busy := 0, 0
+	for next < len(jobs) || busy > 0 {
 		for &run, i in runs {
-			if run.p == nil {
-				if next < len(provers) {
-					run = {start_solver(all, provers[next], i, pass), provers[next]}
+			if !run.busy {
+				if next < len(jobs) {
+					job := jobs[next]
+					run = {start_solver(all, job.p, i, job.pass), job, true}
 					next += 1
+					busy += 1
 				}
 				continue
 			}
@@ -434,9 +424,15 @@ solve_pass :: proc(all: ^Prove, provers: []^Prover, pass: Pass) {
 			if err != nil {
 				fail("cannot wait for the solver", err)
 			}
-			take_answers(all, run.p, i)
-			run.p = nil
-			done += 1
+			run.busy = false
+			busy -= 1
+			take_answers(all, run.job.p, i)
+			provers[run.job.at] = run.job.p
+			if after_answers(all, &run.job) {
+				append(jobs, run.job)
+			} else {
+				provers[run.job.at] = run.job.p
+			}
 		}
 	}
 }

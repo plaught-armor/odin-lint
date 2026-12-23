@@ -5,7 +5,6 @@ import "core:odin/ast"
 import tf "core:odin/tool-format"
 import "core:odin/tokenizer"
 import "core:os"
-import "core:slice"
 import "core:strings"
 
 /*
@@ -518,53 +517,69 @@ run_one :: proc(all: ^Prove, info: ^PProc, dropped: map[string]bool, guessing: b
 	return p
 }
 
+
 /*
-Proves the procedures. First only the guesses about loops are asked, and those that do not hold are dropped, until all
-that are left hold together. Then they are taken as given and the real questions are asked.
+Proves the procedures, each at its own pace. First only the guesses about loops are asked, and those that do not hold are
+dropped, until all that are left hold together. Then they are taken as given and the real questions are asked.
 */
 @(private = "file")
 prove_procs :: proc(all: ^Prove, todo: []^PProc) -> []^Prover {
-	dropped := make([]map[string]bool, len(todo))
-	active := make([]bool, len(todo))
-	slice.fill(active, true)
-	for round in 0 ..< MOST_ROUNDS {
-		batch: [dynamic]^Prover
-		from: [dynamic]int
-		for info, i in todo {
-			if !active[i] {
-				continue
-			}
-			p := run_one(all, info, dropped[i], true)
-			active[i] = p.refused == "" && len(p.questions) > 0
-			if active[i] {
-				append(&batch, p)
-				append(&from, i)
-			}
-		}
-		solve_all(all, batch[:])
-		for p, j in batch {
-			active[from[j]] = false
-			for q in p.questions {
-				if q.answer != .Proved || round == MOST_ROUNDS - 1 {
-					dropped[from[j]][q.key] = true
-					active[from[j]] = true
-				}
-			}
-		}
-		if len(batch) == 0 {
-			break
-		}
-	}
 	provers := make([]^Prover, len(todo))
-	asked: [dynamic]^Prover
+	jobs: [dynamic]Job
 	for info, i in todo {
-		provers[i] = run_one(all, info, dropped[i], false)
-		if provers[i].refused == "" && len(provers[i].questions) > 0 {
-			append(&asked, provers[i])
+		job := Job{info = info, at = i, guessing = true}
+		if next_question(all, &job) {
+			append(&jobs, job)
+		} else {
+			provers[i] = job.p
 		}
 	}
-	solve_all(all, asked[:])
+	solve_jobs(all, &jobs, provers)
 	return provers
+}
+
+// Readies what the solver is asked next about the procedure. No if nothing is left to ask.
+next_question :: proc(all: ^Prove, job: ^Job) -> bool {
+	if job.guessing {
+		job.p = run_one(all, job.info, job.dropped, true)
+		if job.p.refused == "" && len(job.p.questions) > 0 {
+			job.pass = has_floats(job.p) ? .Abstract : .Exact
+			return true
+		}
+		job.guessing = false
+	}
+	job.p = run_one(all, job.info, job.dropped, false)
+	job.pass = has_floats(job.p) ? .Abstract : .Exact
+	return job.p.refused == "" && len(job.p.questions) > 0
+}
+
+// Takes in what the solver answered. No if that was the last of the procedure.
+after_answers :: proc(all: ^Prove, job: ^Job) -> bool {
+	if job.guessing {
+		job.guessing = false
+		for q in job.p.questions {
+			if q.answer != .Proved || job.round == MOST_ROUNDS - 1 {
+				job.dropped[q.key] = true
+				job.guessing = true
+			}
+		}
+		job.guessing &&= job.round < MOST_ROUNDS - 1
+		job.round += 1
+		return next_question(all, job)
+	}
+	if job.pass == .Exact {
+		return false
+	}
+	// What is open without knowing floats is asked once more. Guesses are not: a loop that needs such a one is rare.
+	open := false
+	for &q in job.p.questions {
+		if q.answer != .Proved {
+			q.answer, q.example = .None, ""
+			open = true
+		}
+	}
+	job.pass = .Exact
+	return open
 }
 
 @(private = "file")
