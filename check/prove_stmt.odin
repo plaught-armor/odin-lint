@@ -369,6 +369,9 @@ exec_op_assign :: proc(p: ^Prover, n: ^ast.Assign_Stmt) {
 		op = .Shl
 	case .Shr_Eq:
 		op = .Shr
+	case .Cmp_And_Eq, .Cmp_Or_Eq:
+		exec_bool_assign(p, n)
+		return
 	case:
 		refuse_proof(p, n, "the prover does not understand `%s`", short_text(p, n))
 		return
@@ -385,11 +388,34 @@ exec_op_assign :: proc(p: ^Prover, n: ^ast.Assign_Stmt) {
 	}
 	if shift {
 		v = shift_val(p, op, v, right, n)
+	} else if is_matrix(v) || is_matrix(right) {
+		v = matrix_arith(p, op, v, right, n)
 	} else {
 		a, b := same_type(p, v, right, n)
 		v = arith(p, op, a, b, n)
 	}
 	write_place(p, place, convert(p, v, place.type, n), n)
+}
+
+// `a &&= b` works out `b` only if `a` holds, and `a ||= b` only if it does not.
+@(private = "file")
+exec_bool_assign :: proc(p: ^Prover, n: ^ast.Assign_Stmt) {
+	place := pplace_of(p, n.lhs[0])
+	if p.refused != "" || p.state.dead {
+		return
+	}
+	v := read_place(p, place, n)
+	ands := n.op.kind == .Cmp_And_Eq
+	right := eval_if(p, ands ? v.term : negated(v.term), n.rhs[0], place.type)
+	if p.refused != "" || p.state.dead {
+		return
+	}
+	if right.type.kind != .Bool || v.type.kind != .Bool {
+		refuse_proof(p, n, "the prover does not understand `%s`", short_text(p, n))
+		return
+	}
+	v.term = name_term(p, "Bool", fmt.aprintf("(%s %s %s)", ands ? "and" : "or", v.term, right.term), "cond")
+	write_place(p, place, v, n)
 }
 
 @(private = "file")

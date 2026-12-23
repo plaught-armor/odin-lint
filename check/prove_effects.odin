@@ -259,6 +259,12 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 			w, _ = write_to(r, n.expr)
 			return w, false
 		}
+	case ^ast.Matrix_Index_Expr:
+		if type := type_in(r, n.expr); type.kind == .Pointer {
+			return {heap = type.elem.name, root = root_of(r, n.expr)}, false
+		}
+		w, _ = write_to(r, n.expr)
+		return w, false
 	}
 	no_effects_known(r, "what `%s` writes to is not clear", text_of(r.c, e))
 	return
@@ -425,7 +431,7 @@ runtime_effects :: proc(r: ^Region, callee: Callee, call: ^ast.Call_Expr) {
 			return
 		}
 		add_write(r, {heap = target.elem.name, root = root_of(r, call.args[0])})
-	case "make", "new", "delete", "free", "assert", "panic", "ensure", "assertf", "panicf", "unimplemented":
+	case "card", "make", "new", "delete", "free", "assert", "panic", "ensure", "assertf", "panicf", "unimplemented":
 	case:
 		no_effects_known(r, "the prover does not know `%s`", callee.called)
 	}

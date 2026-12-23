@@ -236,6 +236,8 @@ builtin_val :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string, want: ^PType
 			v = lesser(p, v, val_of(p, arg, want), name, call)
 		}
 		return v
+	case "card":
+		return card_val(p, call)
 	case "abs":
 		return absolute(p, val_of(p, call.args[0], want), call)
 	case "clamp":
@@ -288,6 +290,10 @@ length_val :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string) -> Val {
 @(private = "file")
 limit_val :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string) -> Val {
 	type := type_from(p, call.args[0])
+	if type != nil && type.kind == .Float {
+		most := type.bits == 16 ? 65504 : type.bits == 32 ? f64(max(f32)) : max(f64)
+		return {term = float_term(type, name == "min" ? -most : most), type = type}
+	}
 	if type == nil || type.kind != .Int {
 		return refuse_proof(p, call, "the prover does not know `%s`", short_text(p, call))
 	}
@@ -382,6 +388,8 @@ runtime_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string, want: ^PTyp
 		return one(new_val(p, call))
 	case "copy":
 		return one(copy_val(p, call))
+	case "card":
+		return one(card_val(p, call))
 	case "delete", "free":
 		val_of(p, call.args[0])
 		return {}
@@ -930,7 +938,7 @@ spec_call :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> Val {
 		return refuse_proof(p, call, "a contract can call only procedures of its own package")
 	}
 	switch ident.name {
-	case "len", "min", "max", "abs", "clamp":
+	case "len", "min", "max", "abs", "clamp", "card":
 		return builtin_val(p, call, ident.name, want)
 	case "old":
 		now := p.state

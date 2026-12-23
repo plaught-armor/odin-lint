@@ -34,7 +34,7 @@ val_of :: proc(p: ^Prover, e: ^ast.Expr, want: ^PType = nil) -> Val {
 			return v
 		}
 		return read_place(p, pplace_of(p, e), e)
-	case ^ast.Index_Expr, ^ast.Deref_Expr:
+	case ^ast.Index_Expr, ^ast.Deref_Expr, ^ast.Matrix_Index_Expr:
 		return read_place(p, pplace_of(p, e), e)
 	case ^ast.Slice_Expr:
 		return slice_val(p, n)
@@ -215,13 +215,18 @@ constant_val :: proc(p: ^Prover, index: i32, node: ^ast.Node) -> Val {
 			}
 		}
 	}
-	if at, known := p.all.constants[index]; known && type != nil && (type.kind == .Struct || type.kind == .Array) {
+	if at, known := p.all.constants[index]; known && type != nil && is_written_out(type) {
 		return written_constant(p, at, type)
 	}
 	return refuse_proof(p, node, "the prover does not understand the constant `%s`", e.name)
 }
 
-// A struct or an array, which the compiler does not give the value of.
+// The compiler does not give the values of constants of these types.
+@(private = "file")
+is_written_out :: proc(type: ^PType) -> bool {
+	return type.kind == .Struct || type.kind == .Array || type.kind == .Matrix || type.kind == .Bit_Set
+}
+
 @(private = "file")
 written_constant :: proc(p: ^Prover, at: Constant_At, type: ^PType) -> Val {
 	c, spec, quiet := p.c, p.spec, p.quiet
@@ -319,6 +324,10 @@ type_name_from :: proc(p: ^Prover, e: ^ast.Expr) -> string {
 	case ^ast.Dynamic_Array_Type:
 		inner := type_name_from(p, n.elem)
 		return inner == "" || n.tag != nil ? "" : fmt.aprintf("[dynamic]%s", inner)
+	case ^ast.Bit_Set_Type:
+		return set_type_name(p, n)
+	case ^ast.Matrix_Type:
+		return matrix_type_name(p, n)
 	}
 	return ""
 }
@@ -370,6 +379,8 @@ pplace_of :: proc(p: ^Prover, e: ^ast.Expr) -> PPlace {
 		return field_place(p, behind_pointer(p, pplace_of(p, n.expr), n.expr), n.field.name, e)
 	case ^ast.Index_Expr:
 		return element_place(p, n)
+	case ^ast.Matrix_Index_Expr:
+		return matrix_place(p, n, behind_pointer(p, pplace_of(p, n.expr), n.expr))
 	case ^ast.Deref_Expr:
 		base := val_of(p, n.expr)
 		if base.type.kind != .Pointer {
@@ -418,6 +429,14 @@ field_place :: proc(p: ^Prover, base: PPlace, name: string, node: ^ast.Node) -> 
 		}
 		if at := strings.index_byte("rgba", name[0]); len(name) == 1 && at >= 0 && at < type.count {
 			return with_step(base, {from = type, index = fmt.aprint(at)}, type.elem)
+		}
+		if place, ok := swizzled(p, base, name, node); ok {
+			return place
+		}
+	case .Unknown:
+		if part := quaternion_part(p, type, name); part != nil {
+			v := unknown_val(p, part, name)
+			return {kind = .Value, base = v, from = part, type = part}
 		}
 	}
 	return no_place(p, node, "the prover cannot look into `%s`", short_text(p, node))
@@ -562,6 +581,18 @@ unary_val :: proc(p: ^Prover, n: ^ast.Unary_Expr, want: ^PType) -> Val {
 		if n.op.kind == .Sub {
 			return each_element(p, .Sub, {}, v, n)
 		}
+	case .Matrix:
+		if n.op.kind == .Sub {
+			return unknown_val(p, v.type, "matrix")
+		}
+	case .Bit_Set:
+		if n.op.kind == .Xor {
+			return set_complement(p, v, n)
+		}
+	case .Unknown:
+		if n.op.kind == .Sub && v.type.inexact {
+			return unknown_val(p, v.type, "inexact")
+		}
 	}
 	return refuse_proof(p, n, "the prover does not understand `%s`", short_text(p, n))
 }
@@ -655,6 +686,8 @@ convert :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 			return refuse_proof(p, node, "the prover does not know nil of the type `%s`", type.name)
 		}
 		return {term = zero, type = type}
+	case type.kind == .Float && strings.has_prefix(type.name, "untyped") && (v.whole || v.real != nil):
+		return real_val(p, v.real.? or_else f64(v.value))
 	case type.kind == .Float && is_whole_type(v.type) && v.whole:
 		return {term = float_term(type, f64(v.value)), type = type}
 	case type.kind == .Float && v.real != nil:
@@ -667,7 +700,7 @@ convert :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 	case type.kind == .Slice && v.type.kind == .Slice && type.elem != v.type.elem:
 	case type.kind == .Pointer && v.type.kind == .Pointer && type.elem != v.type.elem:
 	case type.kind == .Unknown && type.name != v.type.name:
-	case type.sort == v.type.sort:
+	case type.sort == v.type.sort && same_shape(type, v.type):
 		return n
 	}
 	return refuse_proof(p, node, "the prover cannot turn a value of type `%s` into `%s`", v.type.name, type.name)
@@ -767,7 +800,7 @@ binary_val :: proc(p: ^Prover, n: ^ast.Binary_Expr, want: ^PType) -> Val {
 		}
 		return shift_val(p, n.op.kind, shifted, val_of(p, n.right), n)
 	case .In, .Not_In:
-		return refuse_proof(p, n, "the prover does not know bit sets and maps: `%s`", short_text(p, n))
+		return membership(p, n)
 	}
 	compares := false
 	#partial switch n.op.kind {
@@ -779,18 +812,33 @@ binary_val :: proc(p: ^Prover, n: ^ast.Binary_Expr, want: ^PType) -> Val {
 	if is_shifted_literal(n.left) && inner == nil {
 		b = val_of(p, n.right)
 		a = val_of(p, n.left, b.type)
-	} else if _, implicit := ast.unparen_expr(n.left).derived.(^ast.Implicit_Selector_Expr); implicit && compares {
+	} else if compares && gets_its_type(n.left) {
 		b = val_of(p, n.right)
 		a = val_of(p, n.left, b.type)
 	} else {
 		a = val_of(p, n.left, inner)
 		b = val_of(p, n.right, compares || inner == nil ? a.type : inner)
 	}
+	if !compares && (is_matrix(a) || is_matrix(b)) {
+		return matrix_arith(p, n.op.kind, a, b, n)
+	}
 	a, b = same_type(p, a, b, n)
 	if compares {
 		return {term = compare_terms(p, n.op.kind, a, b, n), type = bool_type}
 	}
 	return arith(p, n.op.kind, a, b, n)
+}
+
+// `.Member` and `{.Member}` have the type of what they are compared with.
+@(private = "file")
+gets_its_type :: proc(e: ^ast.Expr) -> bool {
+	#partial switch n in ast.unparen_expr(e).derived {
+	case ^ast.Implicit_Selector_Expr:
+		return true
+	case ^ast.Comp_Lit:
+		return n.type == nil
+	}
+	return false
 }
 
 // `1 << n` has the type of what it is used with.
@@ -821,6 +869,8 @@ compare_terms :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^as
 	case .Float:
 		symbol := op == .Lt ? "fp.lt" : op == .Lt_Eq ? "fp.leq" : op == .Gt ? "fp.gt" : "fp.geq"
 		return fmt.aprintf("(%s %s %s)", symbol, a.term, b.term)
+	case .Bit_Set:
+		return compare_sets(op, a, b)
 	}
 	return refuse_proof(p, node, "the prover cannot compare values of type `%s`", a.type.name).term
 }
@@ -856,7 +906,7 @@ equality :: proc(p: ^Prover, a, b: Val, node: ^ast.Node) -> string {
 			return fmt.aprintf("(= (p_obj %s) 0)", b.term)
 		}
 		return fmt.aprintf("(= %s %s)", a.term, b.term)
-	case .Unknown, .Struct, .Array:
+	case .Unknown, .Struct, .Array, .Matrix:
 		if !comparable(a.type) {
 			break
 		}
@@ -870,7 +920,7 @@ equality :: proc(p: ^Prover, a, b: Val, node: ^ast.Node) -> string {
 @(private = "file")
 comparable :: proc(type: ^PType) -> bool {
 	#partial switch type.kind {
-	case .Unknown, .Slice:
+	case .Unknown, .Slice, .Matrix:
 		return false
 	case .Array:
 		return comparable(type.elem)
@@ -900,6 +950,15 @@ arith :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val, node: ^ast.Node) 
 		return float_arith(p, op, a, b, node)
 	case .Array:
 		return each_element(p, op, a, b, node)
+	case .Bit_Set:
+		return set_arith(p, op, a, b, node)
+	case .Unknown:
+		if a.type.inexact && a.type == b.type {
+			#partial switch op {
+			case .Add, .Sub, .Mul, .Quo:
+				return unknown_val(p, a.type, "inexact")
+			}
+		}
 	}
 	return refuse_proof(p, node, "the prover does not know this arithmetic on `%s`", a.type.name)
 }
@@ -1331,7 +1390,9 @@ compound_val :: proc(p: ^Prover, n: ^ast.Comp_Lit, want: ^PType) -> Val {
 	#partial switch type.kind {
 	case .Struct:
 		return struct_val(p, n, type)
-	case .Array:
+	case .Bit_Set:
+		return set_val(p, n, type)
+	case .Array, .Matrix:
 		zero, ok := zero_of(type)
 		if !ok {
 			break

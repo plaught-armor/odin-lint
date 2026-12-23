@@ -22,6 +22,8 @@ PType_Kind :: enum {
 	Enum,
 	Struct,
 	Array,
+	Matrix, // written like an array, row by row
+	Bit_Set,
 	Slice,
 	Pointer,
 }
@@ -35,14 +37,17 @@ PType :: struct {
 	kind:    PType_Kind,
 	name:    string, // as the compiler writes it
 	sort:    string, // in the solver's language
-	bits:    uint, // Int, Float, Enum
+	bits:    uint, // Int, Float, Enum; Bit_Set: of the number it is kept in
 	signed:  bool, // Int, Enum
-	elem:    ^PType, // Array, Slice, Pointer
-	count:   int, // Array
+	elem:    ^PType, // Array, Matrix, Bit_Set, Slice, Pointer
+	count:   int, // Array, Matrix; Bit_Set: from the lowest number it can hold to the highest
+	low:     i128, // Bit_Set: the lowest number it can hold
+	columns: int, // Matrix
 	index:   ^PType, // Array: the enum that counts its elements, or nil
 	fields:  []PField, // Struct
 	members: map[string]i128, // Enum
 	closed:  bool, // Enum: all members are known
+	inexact: bool, // Unknown: a complex number or a quaternion, of which only the arithmetic is known to be harmless
 	string_like: bool, // Slice: a string, which has no writable elements
 	dynamic_array: bool, // Slice: one that can grow, and starts at the first element of its object
 }
@@ -144,6 +149,12 @@ ptype_of :: proc(t: ^PTypes, text: string) -> ^PType {
 	case has(s, "[dynamic]"):
 		type.kind, type.sort, type.elem = .Slice, "Slice", ptype_of(t, s[len("[dynamic]"):])
 		type.dynamic_array = true
+	case has(s, "bit_set[") && strings.has_suffix(s, "]"):
+		bit_set_type(t, type, s)
+	case has(s, "matrix["):
+		matrix_type(t, type, s)
+	case has(s, "quaternion") || has(s, "complex"):
+		type.inexact = true
 	case has(s, "[") && !has(s, "[^]") && !has(s, "[["):
 		array_type(t, type, s)
 	case has(s, "struct {"):
@@ -377,7 +388,9 @@ zero_of :: proc(type: ^PType) -> (term: string, ok: bool) {
 		return "(slice 0 0 0)", true
 	case .Pointer:
 		return "(ptr 0 0)", true
-	case .Array:
+	case .Bit_Set:
+		return "((as const (Array Int Bool)) false)", true
+	case .Array, .Matrix:
 		elem := zero_of(type.elem) or_return
 		return fmt.aprintf("((as const %s) %s)", type.sort, elem), true
 	case .Struct:
@@ -399,6 +412,8 @@ equal_terms :: proc(type: ^PType, a, b: string) -> string {
 	#partial switch type.kind {
 	case .Float:
 		return fmt.aprintf("(fp.eq %s %s)", a, b)
+	case .Bit_Set:
+		return each_member(type, "and true", " (= %s %s)", a, b)
 	case .Array:
 		if type.count > 8 {
 			inner := equal_terms(type.elem, fmt.aprintf("(select %s eq!i)", a), fmt.aprintf("(select %s eq!i)", b))

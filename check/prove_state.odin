@@ -371,7 +371,7 @@ replaced :: proc(p: ^Prover, whole: string, path: []PStep, part: string) -> stri
 	step := path[0]
 	base := name_term(p, step.from.sort, whole)
 	inner := replaced(p, part_of(step, base), path[1:], part)
-	if step.from.kind == .Array {
+	if step.from.kind == .Array || step.from.kind == .Matrix {
 		return fmt.aprintf("(store %s %s %s)", base, step.index, inner)
 	}
 	return with_field(step.from, base, step.field, inner)

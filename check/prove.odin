@@ -340,6 +340,10 @@ box_root :: proc(b: ^Boxing, e: ^ast.Expr) {
 		if is_array_expr(b, n.expr) {
 			box_root(b, n.expr)
 		}
+	case ^ast.Matrix_Index_Expr:
+		if !is_pointer(type_of(b.c, n.expr)) {
+			box_root(b, n.expr)
+		}
 	}
 }
 

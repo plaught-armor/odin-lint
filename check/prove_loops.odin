@@ -37,6 +37,7 @@ Turning :: struct {
 	high_expr:  ^ast.Expr, // read again at every turn
 	closed:     bool, // `..=`
 	over:       PPlace, // Elements, Slice, Text
+	members:    string, // Range over a bit set: the set, taken once
 	invariants: []Clause,
 	measures:   []Measure,
 }
@@ -83,8 +84,11 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	}
 	over := copy_pstate(p.state)
 	narrow(p, again)
-	bind_values(p, &loop)
 	append(&p.frame.loops, PLoop{label = loop.label == nil ? "" : text_of(p.c, loop.label), defers = len(p.frame.defers)})
+	if loop.members != "" {
+		pass_over(p, &loop)
+	}
+	bind_values(p, &loop)
 	run_stmt(p, loop.body)
 	left := pop(&p.frame.loops)
 	append(&left.continues, p.state)
@@ -102,6 +106,21 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	append(&left.breaks, p.state)
 	p.state = join_pstates(p, left.breaks[:])
 	resize(&p.names, names)
+}
+
+// A number that is not in the set has no turn: it goes on to the next one.
+@(private = "file")
+pass_over :: proc(p: ^Prover, loop: ^Turning) {
+	at := position(p, loop)
+	member := name_term(p, "Bool", fmt.aprintf("(select %s %s)", loop.members, at), "member")
+	without := copy_pstate(p.state)
+	narrow(p, member)
+	fact(p, in_type(loop.low.type, at, p.state.next))
+	taken := p.state
+	p.state = without
+	narrow(p, negated(member))
+	append(&p.frame.loops[len(p.frame.loops) - 1].continues, p.state)
+	p.state = taken
 }
 
 @(private = "file")
@@ -166,6 +185,8 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 		v := read_place(p, loop.over, over)
 		v.term = name_term(p, "Slice", v.term, "over")
 		loop.over = {kind = .Value, base = v, from = type, type = type}
+	case type.kind == .Bit_Set:
+		set_range(p, loop, read_place(p, loop.over, over))
 	case:
 		refuse_proof(p, n, "the prover does not know loops over `%s`", type.name)
 	}
@@ -335,7 +356,7 @@ name_position :: proc(p: ^Prover, loop: ^Turning) {
 	for name in p.names {
 		taken ||= name.name == "index"
 	}
-	if !taken {
+	if !taken && loop.members == "" {
 		append(&p.names, PName{name = "index", entity = -1, val = math_int(p, p.state.vars[loop.turn].term)})
 	}
 	ident, _ := loop_ident(loop, loop.kind == .Range ? 0 : 1)
