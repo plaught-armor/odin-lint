@@ -1,4 +1,5 @@
-// caught: run
+// caught: lint
+// says: `find` has a `return nil`
 // Dereferences a lookup result without checking for nil.
 package bug
 

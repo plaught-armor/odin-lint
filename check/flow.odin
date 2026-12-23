@@ -58,9 +58,10 @@ Event :: struct {
 	node:      ^ast.Expr, // the expression, to report at. nil for Return
 	place:     Place,
 	has_place: bool, // false for a target or operand like `a[i]`
-	use:       Use, // Read
+	use:       Use, // Read, Call: what happens to the value
 	rhs:       ^ast.Expr, // Write: the value, nil when zeroed
 	result:    int, // Write: which result of `rhs`, when one call fills several targets
+	several:   bool, // Write: `rhs` fills several targets
 	rhs_fact:  Fact, // Write: the fact the value's place had
 	has_fact:  bool, // Write: whether it had one
 	ranged:    bool, // Write: a loop variable over `rhs`
@@ -301,12 +302,12 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 	case ^ast.Selector_Call_Expr:
 		eval(f, e.call, use)
 	case ^ast.Call_Expr:
-		eval_call(f, e)
+		eval_call(f, e, use)
 	}
 	// Literals and types read nothing. A procedure literal is run on its own.
 }
 
-eval_call :: proc(f: ^Flow, e: ^ast.Call_Expr) {
+eval_call :: proc(f: ^Flow, e: ^ast.Call_Expr, use: Use) {
 	callee, known := callee_of(f.c, e)
 	if !known {
 		eval(f, e.expr)
@@ -317,7 +318,7 @@ eval_call :: proc(f: ^Flow, e: ^ast.Call_Expr) {
 	for arg in e.args {
 		eval(f, arg, arg == target ? .Release : .Arg)
 	}
-	emit(f, {kind = .Call, node = e, call = e})
+	emit(f, {kind = .Call, node = e, call = e, use = use})
 	if !f.own_calls && (!known || callee.pkg != "runtime") {
 		forget_reachable(f, e)
 	}
@@ -736,6 +737,7 @@ assign :: proc(f: ^Flow, targets, values: []^ast.Expr) {
 		} else if len(values) == 1 {
 			e.rhs = values[0]
 			e.result = i
+			e.several = true
 		}
 		if source, ok := place_of(f.c, e.rhs); ok {
 			e.rhs_fact, e.has_fact = f.state.facts[source]

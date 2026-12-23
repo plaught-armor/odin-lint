@@ -12,4 +12,5 @@ RULES := [?]Rule {
 	{"shared", rule_shared},
 	{"leak", rule_leak},
 	{"ignored", rule_ignored},
+	{"nil", rule_nil},
 }

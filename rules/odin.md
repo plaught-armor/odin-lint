@@ -8,7 +8,8 @@ paths:
 The edit gate already reports what the compiler can prove: stack pointers that
 escape, reads before a store, pointers that are always nil, unused and shadowed
 names, plain reads of atomics, missing switch cases. odin-lint adds the plain forms
-of use after free, double free, stale pointers, leaks, data races and dropped errors.
+of use after free, double free, stale pointers, leaks, data races, dropped
+errors and pointers followed without a nil check.
 This file covers what both can miss. Each rule names its case in odin-lint's `tests/bugs/`.
 
 ## Look it up

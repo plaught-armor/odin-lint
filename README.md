@@ -27,11 +27,11 @@ The first tool that notices each of the 20 bugs in `tests/bugs/`:
 |---|---|---|
 | `check` | every edit | 3 |
 | `vet` | every edit | 4 |
-| `lint` | every edit | 8 |
-| `run`: the program stops by itself | when a test reaches the bug | 3 |
+| `lint` | every edit | 9 |
+| `run`: the program stops by itself | when a test reaches the bug | 2: `index_out_of_range`, `wrong_union_variant` |
 | `checked`: `checked.sh` | when a test run through it reaches the bug | 2: `integer_overflow`, `narrowing_cast` |
 
-So 15 of 20 are stopped at the edit, and the other 5 when a test reaches them. These are the simplest form of each bug; a harder
+So 16 of 20 are stopped at the edit, and the other 4 when a test reaches them. These are the simplest form of each bug; a harder
 form can get past.
 
 ## The checker
@@ -48,12 +48,16 @@ names and types from the compiler.
   hands on.
 - `ignored`: an error or ok flag that a statement drops, or an error dropped with `_` and no
   comment saying why.
+- `nil`: a pointer followed before anything looked at it, when it came from a procedure with a
+  `return nil`, or from `&m[key]` on a map that may not have the key.
 
 `leak` stays silent where it cannot be sure: memory kept in fields or elements, a free under a
 condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
 by another package is not seen, so code meant for an arena can be reported.
 `freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
 made stale. Every rule sees one file at a time.
+`nil` was measured on 137 real packages (2026-12-22) and reported one line, in a test, where the pointer
+cannot be nil. So it is quiet, but only the planted cases show what it catches.
 A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but
 289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
 

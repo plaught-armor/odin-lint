@@ -64,10 +64,10 @@ ANSWER_NAMES := [?]string{"allocated", "applied", "changed", "clamped", "done", 
 @(private = "file")
 ANSWER_PREFIXES := [?]string{"has_", "is_", "was_"}
 
-@(private = "file")
 Declared :: struct {
-	last:     string, // the name of the last result, "" when it has none
-	optional: bool,
+	last:       string, // the name of the last result, "" when it has none
+	optional:   bool,
+	can_be_nil: bool, // its only result is a pointer, and it has a `return nil`
 }
 
 // What is learnt once for the whole run.
@@ -382,7 +382,6 @@ is_drop_line :: proc(line: string) -> bool {
 }
 
 // What the declaration of a procedure says that its type string leaves out. Empty for a procedure value.
-@(private = "file")
 declared_of :: proc(c: ^Check, index: i32) -> Declared {
 	e := entity(c, index) or_else nil
 	if e == nil || e.file < 0 || e.kind != .Procedure {
@@ -440,6 +439,10 @@ declared_by :: proc(lit: ^ast.Proc_Lit) -> (declared: Declared) {
 	if results == nil || len(results.list) == 0 {
 		return
 	}
+	if len(results.list) == 1 && len(results.list[0].names) <= 1 {
+		_, is_pointer := results.list[0].type.derived.(^ast.Pointer_Type)
+		declared.can_be_nil = is_pointer && has_return_nil(lit)
+	}
 	names := results.list[len(results.list) - 1].names
 	if len(names) == 0 {
 		return
@@ -448,6 +451,67 @@ declared_by :: proc(lit: ^ast.Proc_Lit) -> (declared: Declared) {
 		declared.last = ident.name
 	}
 	return
+}
+
+// Whether some `return nil` may surprise a caller. Left out: `if p == nil {return nil}` for a parameter, as that caller
+// passed nil, and procedures that take the type to make, as `new` does: those fail only when memory or setup does.
+@(private = "file")
+has_return_nil :: proc(lit: ^ast.Proc_Lit) -> bool {
+	Search :: struct {
+		params: map[string]bool,
+		found:  bool,
+	}
+	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+		if node == nil {
+			return nil
+		}
+		s := (^Search)(v.data)
+		#partial switch n in node.derived {
+		case ^ast.Proc_Lit:
+			return nil
+		case ^ast.If_Stmt:
+			if n.init == nil && is_param_nil(s.params, n.cond) {
+				if n.else_stmt != nil {
+					ast.walk(v, n.else_stmt)
+				}
+				return nil
+			}
+		case ^ast.Return_Stmt:
+			s.found ||= len(n.results) == 1 && is_nil(n.results[0])
+		}
+		return v
+	}
+	is_param_nil :: proc(params: map[string]bool, cond: ^ast.Expr) -> bool {
+		test, ok := cond.derived.(^ast.Binary_Expr)
+		if !ok || test.op.kind != .Cmp_Eq || !is_nil(test.right) {
+			return false
+		}
+		param, named := test.left.derived.(^ast.Ident)
+		return named && param.name in params
+	}
+	is_nil :: proc(e: ^ast.Expr) -> bool {
+		ident, ok := e.derived.(^ast.Ident)
+		return ok && ident.name == "nil"
+	}
+
+	s: Search
+	if lit.type.params != nil {
+		for field in lit.type.params.list {
+			if field.type != nil {
+				if _, takes_type := field.type.derived.(^ast.Typeid_Type); takes_type {
+					return false
+				}
+			}
+			for name in field.names {
+				if ident, ok := name.derived.(^ast.Ident); ok {
+					s.params[ident.name] = true
+				}
+			}
+		}
+	}
+	v := ast.Visitor{visit, &s}
+	ast.walk(&v, lit.body)
+	return s.found
 }
 
 // Collects the types that `or_return` takes, in every file of the package: the language says those are failures.
