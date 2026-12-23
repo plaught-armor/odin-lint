@@ -251,7 +251,7 @@ kind :: proc(w: ^Walker, type: string) -> Kind {
 	return kind_of(&w.types, type)
 }
 
-// Packages that start threads, reinterpret memory or talk to the system.
+// Core packages that need no mark. Those that start threads, reinterpret memory or talk to the system are left out.
 @(rodata)
 TRUSTED_CORE := []string {
 	"core:math", "core:strings", "core:slice", "core:strconv", "core:fmt", "core:unicode", "core:hash", "core:log",
