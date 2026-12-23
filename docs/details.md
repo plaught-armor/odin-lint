@@ -228,7 +228,8 @@ On real packages that were written without proofs in mind, with nothing added to
 | flying pieces | 2 | 7 | 1 |
 | soft bodies | 7 | 20 | 4 |
 | wounds | 14 | 29 | 7 |
-| network packets, mostly generic | 19 | 117 | 439 |
+| who gets which network update | 7 | 72 | 50 |
+| network packets | 24 | 232 | 319 |
 
 "Not proved" is mostly not a bug: a condition that the author knew is written nowhere. In copies of two of these packages it
 was written down. One line, an invariant that a rope has between 2 and the most points, brought `rope` from 4 to 12 of 13.
