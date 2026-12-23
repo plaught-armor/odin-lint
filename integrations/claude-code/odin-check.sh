@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# PostToolUse hook (matcher: Edit|Write). After a .odin file is written, type
+# checks its package and feeds failures back to the model as a blocking reason.
+#
+# Three passes:
+#   1. Plain check. Every compile error in the package blocks, whichever file it
+#      is in: an edit here can break a caller there.
+#   2. Strict vet. Only findings on lines changed since HEAD block, so older code
+#      does not. A new or untracked file is held to it in full.
+#   3. odin-lint, on the same lines: what the compiler accepts but should not,
+#      such as memory used after `free`.
+#
+# A folder of standalone programs (more than one `main`, or mixed package names) is
+# not a package. There the file is checked by itself, as `odin build -file` would.
+#
+# Collections come from the nearest ols.json above the file, the same file the
+# language server reads: {"collections": [{"name": "wire", "path": "wire"}]}
+#
+# Errors inside Odin's own folders never block, as no edit here can fix them.
+#
+# A gate that cannot run says so in a systemMessage and lets the edit through.
+# It never passes in silence.
+#
+# Env: ODIN picks the compiler, ODIN_LINT the checker (build/odin-lint here). ODIN_CHECK_TIMEOUT is seconds per pass (20).
+
+set -u
+
+MAX_SHOWN=20
+STRICT=(-vet -vet-style -vet-semicolon -vet-tabs -vet-nil-deref -vet-uninitialized
+	-vet-atomic-access -vet-using-param -warnings-as-errors)
+
+file="$(jq -r '.tool_input.file_path // empty' 2>/dev/null)"
+case "$file" in
+*.odin) ;;
+*) exit 0 ;;
+esac
+[ -f "$file" ] || exit 0
+
+note() {
+	jq -n --arg m "Odin gate did not run on $file: $1" '{systemMessage: $m}'
+	exit 0
+}
+
+block() {
+	jq -n --arg r "Odin gate failed on $file. Fix before continuing:"$'\n'"$1" \
+		'{decision: "block", reason: $r}'
+	exit 0
+}
+
+odin="${ODIN:-$(command -v odin || true)}"
+[ -n "$odin" ] || note "no odin on PATH"
+
+file="$(realpath "$file")"
+pkg="$(dirname "$file")"
+
+# Editing the toolchain itself is the one time its errors are ours.
+root="$(realpath "$("$odin" root 2>/dev/null)" 2>/dev/null)"
+case "$file" in
+"$root"/*) root="" ;;
+esac
+
+# --- collections from the nearest ols.json ---
+flags=(-no-entry-point -json-errors -thread-count:4 -max-error-count:500)
+dir="$pkg"
+while [ "$dir" != / ]; do
+	if [ -f "$dir/ols.json" ]; then
+		while IFS=$'\t' read -r name path; do
+			case "$path" in
+			/*) ;;
+			*) path="$dir/$path" ;;
+			esac
+			flags+=("-collection:$name=$path")
+		done < <(jq -r '.collections[]? | select(.name != "core" and .name != "vendor" and .name != "base") | [.name, .path] | @tsv' "$dir/ols.json" 2>/dev/null)
+		break
+	fi
+	dir="$(dirname "$dir")"
+done
+
+target="$pkg"
+
+# check FLAGS... sets out to the compiler's JSON, or to "" when the check passed.
+check() {
+	local rc
+	out="$(timeout "${ODIN_CHECK_TIMEOUT:-20}" "$odin" check "$target" "${flags[@]}" "$@" 2>&1 >/dev/null)"
+	rc=$?
+	[ "$rc" -eq 124 ] && note "check timed out"
+	if [ "$rc" -eq 0 ]; then
+		out=""
+	elif ! jq -e '.errors | length > 0' >/dev/null 2>&1 <<<"$out"; then
+		note "compiler exited $rc: ${out:0:300}"
+	fi
+}
+
+# show FILTER prints matching errors as file:line:col: message, capped.
+show() {
+	jq -r --arg f "$file" --arg root "${root:+$root/}" --argjson lines "${changed:-null}" --argjson max "$MAX_SHOWN" "
+		[.errors[] | select($1)] as \$e
+		| (\$e[:\$max][] | \"\(.pos.file):\(.pos.line):\(.pos.column): \(.msgs | join(\"; \"))\"),
+		  (if (\$e | length) > \$max then \"... and \((\$e | length) - \$max) more\" else empty end)
+	" <<<"$out"
+}
+
+# --- pass 1: compile errors, whole package ---
+check
+if grep -qE "Redeclaration of 'main'|Different package name" <<<"$out"; then
+	target="$file"
+	flags+=(-file)
+	check
+fi
+if [ -n "$out" ]; then
+	grep -q 'Unknown library collection' <<<"$out" &&
+		note "a collection is missing from ols.json: $(show '.msgs | join(" ") | contains("Unknown library collection")' | head -1)"
+	found="$(show '$root == "" or (.pos.file | startswith($root) | not)')"
+	[ -n "$found" ] && block "$found"
+	note "Odin's own packages do not compile: $(show true | head -1)"
+fi
+
+# --- pass 2: strict vet, changed lines only ---
+semantics="$(mktemp --suffix=.json)"
+trap 'rm -f "$semantics"' EXIT
+rm -f "$semantics" # odin leaves an old file in place when it cannot write a new one
+check "${STRICT[@]}" -export-semantics:json -export-semantics-file:"$semantics" -export-semantics-for:"$file"
+
+changed=null
+if git -C "$pkg" ls-files --error-unmatch -- "$file" >/dev/null 2>&1 &&
+	git -C "$pkg" rev-parse --verify -q HEAD >/dev/null 2>&1; then
+	changed="$(git -C "$pkg" diff -U0 --no-color --no-ext-diff HEAD -- "$file" | awk '
+		/^@@/ {
+			sub(/^\+/, "", $3)
+			n = split($3, a, ",")
+			count = (n > 1 ? a[2] : 1)
+			for (i = 0; i < count; i++) print a[1] + i
+		}' | jq -sc .)"
+fi
+
+on_changed_lines='.pos.file == $f and ($lines == null or (.pos.line as $l | $lines | index($l) != null))'
+
+if [ -n "$out" ]; then
+	found="$(show "$on_changed_lines")"
+	[ -n "$found" ] && block "$found"
+fi
+
+# --- pass 3: odin-lint, changed lines only ---
+lint="${ODIN_LINT:-$(dirname "$(realpath "$0")")/../../build/odin-lint}"
+[ -x "$lint" ] || note "odin-lint is not built, run its build.sh"
+out="$(timeout "${ODIN_CHECK_TIMEOUT:-20}" "$lint" "$semantics" -json 2>&1)"
+rc=$?
+case "$rc" in
+0) exit 0 ;;
+1) ;;
+*) note "odin-lint exited $rc: ${out:0:300}" ;;
+esac
+found="$(show "$on_changed_lines")"
+[ -n "$found" ] && block "$found"
+exit 0

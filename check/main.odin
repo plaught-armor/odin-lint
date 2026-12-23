@@ -1,0 +1,144 @@
+/*
+odin-lint: checks for bugs the Odin compiler accepts.
+
+	odin-lint SEMANTICS_FILE [-json] [-rules:a,b]
+
+SEMANTICS_FILE is what `odin check -export-semantics:json -export-semantics-file:F` wrote. It says which
+declaration each name refers to, so no rule here has to guess. `lint.sh` runs both steps.
+
+`-json` prints findings in the shape of the compiler's own `-json-errors`.
+Exit status: 0 nothing found, 1 findings, 2 could not run.
+
+A finding is silenced by `// lint:ignore RULE: reason` on its line or the line above. The reason is required.
+*/
+package odin_lint
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import tf "core:odin/tool-format"
+
+EXIT_FOUND :: 1
+EXIT_BROKEN :: 2
+
+main :: proc() {
+	// The program is one short pass, so everything lives in one arena until exit.
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		fail("out of memory")
+	}
+	context.allocator = virtual.arena_allocator(&arena)
+
+	path: string
+	as_json: bool
+	only: []string
+	for arg in os.args[1:] {
+		switch {
+		case arg == "-json":
+			as_json = true
+		case strings.has_prefix(arg, "-rules:"):
+			only = strings.split(arg[len("-rules:"):], ",")
+			for name in only {
+				if !rule_exists(name) {
+					fail("no such rule:", name)
+				}
+			}
+		case strings.has_prefix(arg, "-") || path != "":
+			fail("unexpected argument:", arg)
+		case:
+			path = arg
+		}
+	}
+	if path == "" {
+		fail("usage: odin-lint SEMANTICS_FILE [-json] [-rules:a,b]")
+	}
+
+	data, read_err := os.read_entire_file(path, context.allocator)
+	if read_err != nil {
+		fail("cannot read", path, read_err)
+	}
+	sem: tf.Semantics
+	if err := tf.unmarshal_semantics(data, &sem, context.allocator); err != nil {
+		fail("cannot decode", path, err)
+	}
+
+	findings: [dynamic]Finding
+	for &exported in sem.exported {
+		c, ok := load_file(&sem, &exported)
+		if !ok {
+			fail("cannot parse", sem.files[exported.file])
+		}
+		for rule in RULES {
+			if len(only) > 0 && !slice.contains(only, rule.name) {
+				continue
+			}
+			c.rule = rule.name
+			rule.run(&c)
+		}
+		append(&findings, ..c.findings[:])
+	}
+
+	slice.sort_by(findings[:], proc(a, b: Finding) -> bool {
+		if a.file != b.file {
+			return a.file < b.file
+		}
+		return a.offset < b.offset
+	})
+	if as_json {
+		print_json(findings[:])
+	} else {
+		for f in findings {
+			fmt.printfln("%s:%d:%d: [%s] %s", f.file, f.line, f.column, f.rule, f.message)
+		}
+	}
+	if len(findings) > 0 {
+		os.exit(EXIT_FOUND)
+	}
+}
+
+rule_exists :: proc(name: string) -> bool {
+	for rule in RULES {
+		if rule.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+fail :: proc(args: ..any) -> ! {
+	fmt.eprint("odin-lint: ")
+	fmt.eprintln(..args)
+	os.exit(EXIT_BROKEN)
+}
+
+print_json :: proc(findings: []Finding) {
+	Pos :: struct {
+		file:   string,
+		offset: int,
+		line:   int,
+		column: int,
+	}
+	Error :: struct {
+		type: string,
+		pos:  Pos,
+		msgs: []string,
+	}
+	Report :: struct {
+		error_count: int,
+		errors:      []Error,
+	}
+	errors := make([]Error, len(findings))
+	for f, i in findings {
+		msgs := make([]string, 1)
+		msgs[0] = fmt.aprintf("[%s] %s", f.rule, f.message)
+		errors[i] = {"error", {f.file, f.offset, f.line, f.column}, msgs}
+	}
+	out, err := json.marshal(Report{len(findings), errors})
+	if err != nil {
+		fail("cannot write JSON", err)
+	}
+	fmt.println(string(out))
+}

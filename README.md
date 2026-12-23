@@ -1,0 +1,84 @@
+# odin-lint
+
+Makes Odin safer to write with an AI: the model writes, the compiler rejects, the
+model fixes. The aim is to catch what Rust catches, and then to check contracts the
+way [Rattle](https://github.com/anthropics/rattle) does. Odin cannot prove a program
+correct, so the score below shows how far this gets and what is still missed.
+
+## What is here
+
+| Path | What it does |
+|---|---|
+| `integrations/claude-code/odin-check.sh` | Claude Code hook. Checks the package after every `.odin` edit and hands failures back to the model. |
+| `check/` | The checker itself, `odin-lint`: bugs the compiler accepts. Built by `build.sh`, run on a package by `lint.sh PATH`. |
+| `rules/odin.md` | Rules for what the compiler cannot see. Loads when an `.odin` file is read. |
+| `tests/rules/` | Per checker rule, code it must report (marked `// want`) and code it must not. `tests/rules.sh` runs them. |
+| `tests/bugs/` | One small program per kind of bug, each marked with the tool that catches it. |
+| `tests/bugs.sh` | Runs them all and fails if any mark is wrong. `--check-only` builds nothing. |
+| `tests/hook.sh` | Tests the hook. |
+
+## Score
+
+The first tool that notices each of the 20 bugs in `tests/bugs/`:
+
+| Tool | When | Bugs |
+|---|---|---|
+| `check` | every edit | 3 |
+| `vet` | every edit | 4 |
+| `lint` | every edit | 5 |
+| `run`: the program stops by itself | when a test reaches the bug | 3 |
+| `asan`, `tsan` | when a sanitized test reaches the bug | 2 |
+| nothing | never | 3: `ignored_error`, `integer_overflow`, `narrowing_cast` |
+
+So 12 of 20 are stopped at the edit. These are the simplest form of each bug; a harder
+form can get past.
+
+## The checker
+
+It follows each procedure from top to bottom, through branches, loops and `defer`, with
+names and types from the compiler.
+
+- `freed`: memory used, freed again or returned after `free` or `delete`.
+- `stale`: a pointer or slice used after an `append`, an insert or a delete may have moved
+  what it points to, or temporary memory used after `free_all`.
+
+It does not look inside called procedures, so it misses a pointer that a call made stale.
+To accept a line it reports, put `// lint:ignore RULE: reason` above it.
+
+## Install
+
+Needs `odin`, `jq` and `git`. Run `./build.sh` first: without the checker, the hook does
+its first two passes and then says the third did not run. claude-sync's `install.sh` does this when the two repos
+sit side by side. By hand:
+
+```sh
+ln -s "$PWD/integrations/claude-code/odin-check.sh" ~/.claude/hooks/
+ln -s "$PWD/rules/odin.md" ~/.claude/rules/
+```
+
+Then add this to `hooks.PostToolUse` in `~/.claude/settings.json`:
+
+```json
+{
+  "matcher": "Edit|Write",
+  "hooks": [
+    {"type": "command", "command": "bash \"$HOME/.claude/hooks/odin-check.sh\"", "timeout": 45}
+  ]
+}
+```
+
+A project with its own collections lists them in an `ols.json` at its root. Without
+that the hook reports that it could not check the file.
+
+## Tests in your project
+
+The hook sees only the Edit and Write tools, not a file changed by a shell command. So
+a project's test script should use the same flags, and fail on leaks:
+
+```sh
+odin test pkg -vet -vet-style -vet-semicolon -vet-tabs -vet-nil-deref \
+	-vet-uninitialized -vet-atomic-access -vet-using-param -warnings-as-errors \
+	-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+```
+
+These flags need an Odin from December 2026 or later.
