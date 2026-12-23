@@ -499,11 +499,23 @@ moved_row :: proc(p: ^Prover, elem: ^PType, row, at: string, from: Val, count: s
 
 @(private = "file")
 copy_val :: proc(p: ^Prover, call: ^ast.Call_Expr) -> Val {
-	to := val_of(p, call.args[0])
-	from := val_of(p, call.args[1])
-	if p.refused != "" || p.state.dead {
-		return to
+	ends: [2]Val
+	loans: [2]Loan
+	for arg, i in call.args[:2] {
+		is_cut: bool
+		if loans[i], is_cut = cut_loan(p, arg, nil); !is_cut {
+			ends[i] = val_of(p, arg)
+		}
 	}
+	if p.refused != "" || p.state.dead {
+		return ends[0]
+	}
+	for &loan, i in loans {
+		if loan.node != nil {
+			ends[i] = lend_cut(p, &loan)
+		}
+	}
+	to, from := ends[0], ends[1]
 	if to.type.kind != .Slice || from.type.kind != .Slice || to.type.elem != from.type.elem || to.type.dynamic_array {
 		return refuse_proof(p, call, "the prover does not know `%s`", short_text(p, call))
 	}
@@ -513,6 +525,9 @@ copy_val :: proc(p: ^Prover, call: ^ast.Call_Expr) -> Val {
 	row := fmt.aprintf("(select %s (s_obj %s))", heap_of(p, elem), to.term)
 	n := moved_row(p, elem, row, fmt.aprintf("(s_off %s)", to.term), from, count)
 	set_heap(p, elem, fmt.aprintf("(store %s (s_obj %s) %s)", heap_of(p, elem), to.term, n))
+	if part := loans[0]; part.node != nil {
+		write_place(p, part.place, read_place(p, part.copy, part.node), part.node)
+	}
 	return {term = count, type = ptype_of(p.types, "int")}
 }
 
@@ -604,6 +619,11 @@ arguments :: proc(p: ^Prover, info: ^PProc, call: ^ast.Call_Expr) -> (vals: []Va
 				} else {
 					vals[i] = convert(p, address_val(p, place, arg), param.type, arg)
 				}
+				continue
+			}
+			if loan, is_cut := cut_loan(p, arg, param.type); is_cut {
+				loan.param = i
+				append(&parts, loan)
 				continue
 			}
 			vals[i] = convert(p, val_of(p, arg, param.type), param.type, arg)

@@ -108,7 +108,9 @@ collect_range :: proc(r: ^Region, n: ^ast.Range_Stmt) {
 		if type.kind == .Pointer {
 			type = type.elem
 		}
-		if type.kind == .Slice {
+		if cut, is_part := cut_write(r, n.expr); is_part {
+			w = cut
+		} else if type.kind == .Slice {
 			w = {heap = type.elem.name, root = root_of(r, n.expr)}
 		} else {
 			w, _ = write_to(r, n.expr)
@@ -460,7 +462,12 @@ runtime_effects :: proc(r: ^Region, callee: Callee, call: ^ast.Call_Expr) {
 			no_effects_known(r, "`copy` to `%s`", target.name)
 			return
 		}
-		add_write(r, {heap = target.elem.name, root = root_of(r, call.args[0])})
+		add_write(r, {heap = target.elem.name, root = NEW_MEMORY}) // for the copy of a part
+		if cut, is_part := cut_write(r, call.args[0]); is_part {
+			add_write(r, cut)
+		} else {
+			add_write(r, {heap = target.elem.name, root = root_of(r, call.args[0])})
+		}
 	case "card", "make", "new", "delete", "free", "assert", "panic", "ensure", "assertf", "panicf", "unimplemented":
 	case:
 		no_effects_known(r, "the prover does not know `%s`", callee.called)

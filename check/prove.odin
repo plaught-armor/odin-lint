@@ -302,7 +302,7 @@ collect_boxed :: proc(all: ^Prove, c: ^Check) {
 					box_root(b, n.expr)
 				}
 			case ^ast.Slice_Expr:
-				if strings.has_prefix(type_of(b.c, n.expr), "[") && is_array_text(type_of(b.c, n.expr)) {
+				if is_array_expr(b, n.expr) {
 					box_root(b, n.expr)
 				}
 			}
@@ -313,11 +313,6 @@ collect_boxed :: proc(all: ^Prove, c: ^Check) {
 	for decl in c.file.decls {
 		ast.walk(&visit, decl)
 	}
-}
-
-@(private = "file")
-is_array_text :: proc(type: string) -> bool {
-	return len(type) > 1 && type[0] == '[' && type[1] >= '0' && type[1] <= '9'
 }
 
 // The type of an expression with the names of types looked through, as `Row :: [4]int` is an array.

@@ -37,6 +37,8 @@ Turning :: struct {
 	high_expr:  ^ast.Expr, // read again at every turn
 	closed:     bool, // `..=`
 	over:       PPlace, // Elements, Slice, Text
+	first:      string, // Elements of a part of an array: where that starts
+	length:     string, // and how long it is
 	members:    string, // Range over a bit set: the set, taken once
 	invariants: []Clause,
 	measures:   []Measure,
@@ -170,6 +172,11 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 		members_range(p, loop, n, type_from(p, over))
 		return
 	}
+	if place, low, high, ok := cut_place(p, over); ok {
+		loop.kind, loop.over, loop.first = .Elements, place, low
+		loop.length = name_term(p, "Int", fmt.aprintf("(- %s %s)", high, low), "length")
+		return
+	}
 	loop.over = pplace_of(p, over)
 	if p.refused != "" {
 		return
@@ -250,6 +257,9 @@ position :: proc(p: ^Prover, loop: ^Turning) -> string {
 
 @(private = "file")
 over_length :: proc(p: ^Prover, loop: ^Turning) -> string {
+	if loop.length != "" {
+		return loop.length
+	}
 	if loop.over.type.kind == .Array {
 		return fmt.aprint(loop.over.type.count)
 	}
@@ -326,7 +336,8 @@ element_at :: proc(p: ^Prover, loop: ^Turning, at: string) -> PPlace {
 		if over.kind == .Row && len(over.path) == 0 {
 			return {kind = .Heap, object = over.object, index = at, from = elem, type = elem}
 		}
-		return with_step(over, {from = over.type, index = at}, elem)
+		index := loop.first == "" || loop.first == "0" ? at : fmt.aprintf("(+ %s %s)", loop.first, at)
+		return with_step(over, {from = over.type, index = index}, elem)
 	}
 	s := name_term(p, "Slice", read_place(p, over, loop.node).term, "slice")
 	index := over.type.dynamic_array ? at : fmt.aprintf("(+ (s_off %s) %s)", s, at)

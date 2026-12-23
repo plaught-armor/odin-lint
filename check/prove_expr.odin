@@ -529,16 +529,7 @@ slice_val :: proc(p: ^Prover, n: ^ast.Slice_Expr) -> Val {
 	case:
 		return refuse_proof(p, n, "the prover cannot slice `%s`", short_text(p, n.expr))
 	}
-	low, high := "0", length
-	if n.low != nil {
-		low = val_of(p, n.low).term
-	}
-	if n.high != nil {
-		high = val_of(p, n.high).term
-	}
-	if n.low != nil || n.high != nil {
-		must(p, fmt.aprintf("(<= 0 %s %s %s)", low, high, length), n, "the range of `%s` can be wrong", short_text(p, n))
-	}
+	low, high := cut_range(p, n, length)
 	if low == "0" {
 		return {term = name_term(p, "Slice", fmt.aprintf("(slice %s %s %s)", object, offset, high), "slice"), type = type}
 	}

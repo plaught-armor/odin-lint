@@ -74,6 +74,8 @@ visit_names :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		k.followed[ast.unparen_expr(n.expr)] = true
 	case ^ast.Index_Expr:
 		k.followed[ast.unparen_expr(n.expr)] = true
+	case ^ast.Slice_Expr:
+		k.followed[ast.unparen_expr(n.expr)] = true
 	case ^ast.Call_Expr:
 		for arg in n.args {
 			pair, named := arg.derived.(^ast.Field_Value)
