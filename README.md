@@ -158,6 +158,22 @@ out, a missing import, a method call). Of 553 broken programs, the compiler's ow
 the message with this help for 528. The breaks were made by a script, so this shows how often the answer is there, not
 how much faster a model gets to working code.
 
+`bench/bench.py` measures that. A model without tools writes 12 small programs, each with hidden tests, and gets the
+errors back until the tests pass. One run of each with Haiku 5.5, on 2026-12-22:
+
+|                                     | right at first try | tries in all | output tokens |
+| ----------------------------------- | ------------------ | ------------ | ------------- |
+| Rust                                | 12 of 12           | 12           | 47,013        |
+| Odin                                | 7 of 12            | 18           | 67,596        |
+| Odin, with `rules/odin.md` and help | 2 of 12            | 22           | 106,128       |
+
+A right answer counts as right whatever the exit status, as the tasks name none; that decided two of the 36 runs.
+
+The help did not make Odin faster here. It comes after the first failure, and in both Odin rows nearly every program was
+right at the second try, so there was little left to save. One run each is too few to say that the rules make a first
+try worse. What did cost tries was old library names: 13 of the 16 programs that did not compile used a `core:os` from
+before 2026. `rules/odin.md` and `-explain` have named the new ones since then; that is not measured yet.
+
 ## Install
 
 Needs `odin`, `jq` and `git`. Run `./build.sh` first: without the checker, the hook does

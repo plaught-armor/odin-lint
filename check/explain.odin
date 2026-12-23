@@ -58,6 +58,11 @@ HABITS :: []Habit {
 	{"math.is_finite", "core:math", "is_inf"},
 	{"math.count_ones", "base:intrinsics", "count_ones"},
 	{"os.Errno", "core:os", "Error"},
+	{"os.Handle", "core:os", "File"},
+	{"os.read_entire_file_from_handle", "core:os", "read_entire_file"},
+	{"os.read_entire_file_from_filename", "core:os", "read_entire_file"},
+	{"os.stream_from_handle", "core:os", "to_stream"},
+	{"strconv.append_int", "core:strconv", "write_int"},
 	{"strings.cut", "core:strings", "partition"},
 	{"strings.cut_prefix", "core:strings", "trim_prefix"},
 	{"strings.cut_suffix", "core:strings", "trim_suffix"},
@@ -134,8 +139,9 @@ read_errors :: proc(output: string) -> []Compile_Error {
 		if json.unmarshal(transmute([]byte)output, &report, allocator = context.allocator) == nil {
 			for e in report.errors {
 				if len(e.msgs) > 0 {
+					message := strings.trim_prefix(strings.trim_prefix(e.msgs[0], "Syntax "), "Error: ")
 					more := strings.join(e.msgs[1:], "\n")
-					append(&errors, Compile_Error{e.pos.file, e.pos.line, e.pos.column, e.msgs[0], more})
+					append(&errors, Compile_Error{e.pos.file, e.pos.line, e.pos.column, message, more})
 				}
 			}
 			return errors[:]
@@ -214,6 +220,8 @@ explain_one :: proc(x: ^Explain, e: Compile_Error) {
 		put_help(&x.follow_on, e.file, e.line, "follows from another error, fix that one first")
 	case strings.has_prefix(m, "Unknown library collection"):
 		explain_collection(x, e)
+	case strings.has_prefix(m, "Path does not exist: "):
+		explain_no_package(x, e, strings.trim_space(m[len("Path does not exist: "):]))
 	case has(m, "is not declared by '") || has(m, "is not exported by '"):
 		explain_missing_name(x, e)
 	case strings.has_prefix(m, "Undeclared name for type") || strings.has_prefix(m, "Undeclared name '"):
@@ -690,11 +698,15 @@ called_name :: proc(x: ^Explain, file, name: string) -> (d: Decl, dir: string, o
 // A declaration as shown to the reader. A group shows its members, as it says nothing itself.
 shown :: proc(x: ^Explain, d: Decl, dir: string) -> string {
 	if d.kind == .Group {
+		names := strings.split(inside(d.text), ",")
+		for &name in names {
+			name = strings.trim_space(name)
+		}
 		members: [dynamic]string
-		for member in strings.split(inside(d.text), ",") {
-			// Versions for one byte order repeat the plain one.
-			name := strings.trim_space(member)
-			if !strings.has_suffix(name, "le") && !strings.has_suffix(name, "be") {
+		for name in names {
+			// Versions for one byte order repeat the plain one: `is_inf_f16le` that of `is_inf_f16`.
+			order := strings.has_suffix(name, "le") || strings.has_suffix(name, "be")
+			if !order || !slice.contains(names, name[:len(name) - 2]) {
 				append(&members, name)
 			}
 		}
@@ -904,6 +916,34 @@ ols_collections :: proc(dir: string) -> []Collection {
 			return nil
 		}
 		at = up
+	}
+}
+
+// Names the packages that end like the path that does not exist, or else the nearest package above it: `core:json`
+// is `core:encoding/json`, and `core:os/os2` became `core:os`.
+explain_no_package :: proc(x: ^Explain, e: Compile_Error, path: string) {
+	library, _, rest := strings.partition(path, ":")
+	if library not_in x.collections || rest == "" {
+		return
+	}
+	found: [dynamic]string
+	last := rest[strings.last_index_byte(rest, '/') + 1:]
+	for dir in odin_packages(x) {
+		if filepath.base(dir) == last && package_name(x, dir) != "" {
+			append(&found, fmt.tprintf("import \"%s\"", import_path(x, dir)))
+		}
+	}
+	if len(found) > 0 {
+		add_help(x, e, "there is no %s; there is %s", path, strings.join(found[:], ", "))
+		return
+	}
+	for up := strings.last_index_byte(rest, '/'); up > 0; up = strings.last_index_byte(rest, '/') {
+		rest = rest[:up]
+		dir := join_path(x.collections[library], rest)
+		if package_name(x, dir) != "" {
+			add_help(x, e, "there is no %s; there is import \"%s:%s\", its source is in %s", path, library, rest, dir)
+			return
+		}
 	}
 }
 

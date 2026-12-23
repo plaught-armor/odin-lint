@@ -18,6 +18,19 @@ Odin changes monthly. Before calling a `core:` or `vendor:` procedure you have n
 used in this session, grep its signature under `$(odin root)`. Do not write it from
 memory.
 
+`core:os` changed most. What `core:os/os2` had is now `core:os`; the old names are gone:
+
+- Whole file: `data, err := os.read_entire_file(path, context.allocator)`. For standard
+  input pass `os.stdin` as the path. `err` is an `os.Error`: test `err != nil`, not `!ok`.
+  `os.write_entire_file` returns an `os.Error` too.
+- `os.Handle` is `^os.File`, `os.Errno` is `os.Error`, `os.stream_from_handle` is
+  `os.to_stream`.
+- `os.get_env`, `os.read_dir`, `os.get_working_directory` and `filepath.join` take an
+  allocator or return an error as well.
+
+A constant string or array takes no variable index: copy it to a variable first. A
+`[dynamic]` or `map` literal needs `#+feature dynamic-literals` at the top of the file.
+
 ## Memory
 
 - Whoever calls `new`, `make` or a `clone` frees it. Put the `defer free` or
