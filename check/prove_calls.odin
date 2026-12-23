@@ -414,6 +414,8 @@ runtime_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string, want: ^PTyp
 growing_place :: proc(p: ^Prover, arg: ^ast.Expr) -> (place: PPlace, ok: bool) {
 	if unary, is := ast.unparen_expr(arg).derived.(^ast.Unary_Expr); is && unary.op.kind == .And {
 		place = pplace_of(p, unary.expr)
+	} else if part, named := named_place(p, arg); named {
+		place = part
 	} else {
 		v := val_of(p, arg)
 		if v.type == nil || v.type.kind != .Pointer {
@@ -594,8 +596,9 @@ arguments :: proc(p: ^Prover, info: ^PProc, call: ^ast.Call_Expr) -> (vals: []Va
 	parts: [dynamic]Loan
 	for param, i in info.params {
 		if arg := argument_of(info, call, i); arg != nil {
-			if whole := addressed(arg); whole != nil {
-				place := pplace_of(p, whole)
+			place, is_name := named_place(p, arg)
+			if whole := addressed(arg); whole != nil || is_name {
+				place = is_name ? place : pplace_of(p, whole)
 				if is_part(place, param.type) {
 					append(&parts, Loan{place = place, param = i, node = arg})
 				} else {

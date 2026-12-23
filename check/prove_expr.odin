@@ -149,6 +149,9 @@ ident_val :: proc(p: ^Prover, n: ^ast.Ident) -> Val {
 	case "true", "false":
 		return {term = n.name, type = ptype_of(p.types, "bool")}
 	}
+	if _, ok := named_place(p, n); ok {
+		return refuse_proof(p, n, "the prover cannot follow the address in `%s`", n.name)
+	}
 	if p.spec {
 		if place, ok := spec_place(p, n.name); ok {
 			return read_place(p, place, n)
@@ -382,6 +385,9 @@ pplace_of :: proc(p: ^Prover, e: ^ast.Expr) -> PPlace {
 	case ^ast.Matrix_Index_Expr:
 		return matrix_place(p, n, behind_pointer(p, pplace_of(p, n.expr), n.expr))
 	case ^ast.Deref_Expr:
+		if part, ok := named_place(p, n.expr); ok {
+			return part
+		}
 		base := val_of(p, n.expr)
 		if base.type.kind != .Pointer {
 			return no_place(p, e, "the prover does not understand `%s`", short_text(p, e))

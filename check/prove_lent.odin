@@ -180,11 +180,11 @@ part_write :: proc(r: ^Region, arg: ^ast.Expr, type: ^PType) -> (whole: Write, o
 	if arg == nil || type.kind != .Pointer {
 		return
 	}
-	inner := addressed(arg)
-	if inner == nil {
-		return
+	if inner := addressed(arg); inner != nil {
+		whole, _ = write_to(r, inner)
+	} else {
+		whole = named_write(r, arg) or_return
 	}
-	whole, _ = write_to(r, inner)
 	return whole, whole.heap != type.elem.name // else it is an element of a heap itself
 }
 

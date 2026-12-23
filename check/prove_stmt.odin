@@ -240,7 +240,7 @@ exec_decl :: proc(p: ^Prover, n: ^ast.Value_Decl) {
 			refuse_proof(p, n, "the prover does not understand `%s`", short_text(p, n))
 			return
 		}
-		if ident.name != "_" {
+		if ident.name != "_" && entity_at(p.c, ident.pos.offset) not_in p.all.parts {
 			declare_var(p, ident, vals[i])
 		}
 	}
@@ -266,6 +266,9 @@ decl_vals :: proc(p: ^Prover, n: ^ast.Value_Decl) -> []Val {
 	vals := make([]Val, len(n.names))
 	for name, i in n.names {
 		type := name_type(p, name)
+		if ident, ok := name.derived.(^ast.Ident); ok && name_part(p, ident) {
+			continue
+		}
 		if i < len(n.values) {
 			if _, undefined := n.values[i].derived.(^ast.Undef); undefined {
 				vals[i] = unknown_val(p, type, "undefined")

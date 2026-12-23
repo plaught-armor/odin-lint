@@ -91,7 +91,7 @@ class Maker:
                     names.append(f"{n}[{self.index()}]")
             names += [f"{n}^" for n in self.known("^" + type)]
             if type == "int":
-                names += [f"{n}.{f}" for n in self.known("Pair") for f in "xy"]
+                names += [f"{n}.{f}" for n in self.known("Pair") + self.known("^Pair") for f in "xy"]
             if names and r.random() < 0.85:
                 return r.choice(names)
             return self.typed(type)
@@ -155,9 +155,10 @@ class Maker:
     def parts(self, type):
         """Pieces of something bigger."""
         pairs = [f"{n}.{part}" for n in self.known("Nest", True) for part in ("inner", "list[0]", "list[1]", "list[2]")]
+        pointers = self.known("^Pair")
         if type == "Pair":
-            return pairs
-        return [f"{n}.{f}" for n in self.known("Pair", True) + pairs for f in "xy"]
+            return pairs + [f"{n}^" for n in pointers]
+        return [f"{n}.{f}" for n in self.known("Pair", True) + pairs + pointers for f in "xy"]
 
     def lend(self):
         """A call that gets the addresses of two pieces."""
@@ -199,13 +200,14 @@ class Maker:
             self.put(f"{name} := {r.choice(arrays)}[{low}:{r.randint(low + 2, 4)}]")
             type = "[]" + type
         else:
-            type = r.choice(["int", "u8", "i16"])
-            place = self.place(type)
+            type = r.choice(["int", "u8", "i16", "Pair"])
+            places = self.parts("Pair")
+            place = self.place(type) if type != "Pair" else r.choice(places) if places else None
             if place is None or place.endswith("^") or place.startswith(("shared", "table", "pair")):
                 return
             self.put(f"{name} := &{place}")
             type = "^" + type
-        self.put(f"_ = {name}")
+        self.put(f"_ = {name}{'^' if type[0] == '^' else ''}") # so that the address itself is not used
         self.scopes[-1].append((name, type, True))
 
     def assign(self):
@@ -292,6 +294,7 @@ class Maker:
         name = self.name("at")
         self.loops += 1
         over = [(n, t[-t[::-1].index("]"):]) for s in self.scopes for (n, t, w) in s if t[0] == "[" and w]
+        over += [(f"{n}.list", "Pair") for n in self.known("Nest", True)]
         if over and r.random() < 0.5:
             array, type = r.choice(over)
             by_address = r.random() < 0.4
@@ -429,7 +432,7 @@ def main():
         write(f"{base}/{name}", package(makers, results, claim))
         runs[name] = prove(f"{base}/{name}")
     said = {name: run.communicate()[0] for name, run in runs.items()}
-    tally = {"proved": 0, "broken": 0, "undecided": 0, "lost in a loop": 0, "refuted": 0, "not understood": 0, "false proofs": 0}
+    tally = {"proved": 0, "broken": 0, "undecided": 0, "lost in a loop": 0, "overlapping": 0, "refuted": 0, "not understood": 0, "false proofs": 0}
     undecided = []
     for name, text in said.items():
         for number in range(count):
@@ -446,6 +449,8 @@ def main():
             elif "not understood" in lines[0]:
                 tally["not understood"] += 1
                 print("  ", lines[0].split(": ", 2)[-1][:170])
+            elif any("can overlap" in l for l in lines):
+                tally["overlapping"] += 1
             elif any("SOLVER" in l for l in lines):
                 tally["broken"] += 1
                 print("  broken:", lines[0].split("/")[-1][:260])

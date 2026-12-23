@@ -121,3 +121,36 @@ kept_in :: proc(w: ^Whole, h: ^Holder) {
 	keep_in(&w.part, h) // want
 	h.kept.x = 1
 }
+
+// ensures: w.part.x == old(w.part.x)
+name_set_again :: proc(w: ^Whole, other: ^Part) {
+	p := &w.part // want
+	p = other
+	p.x = 1
+}
+
+// ensures: result != nil
+name_returned :: proc(w: ^Whole) -> ^Part {
+	p := &w.part // want
+	return p
+}
+
+// ensures: w.part.x == old(w.part.x)
+name_kept :: proc(w: ^Whole) {
+	p := &w.part // want
+	the_holder.kept = p
+	the_holder.kept.x = 1
+}
+
+// ensures: w.part.x == 1
+name_sees_the_whole :: proc(w: ^Whole) {
+	p := &w.part
+	touch_both(p, w) // want
+}
+
+// ensures: w.part.x == old(w.part.x)
+address_of_name :: proc(w: ^Whole) {
+	p := &w.part // want
+	pp := &p
+	pp^.x = 1
+}

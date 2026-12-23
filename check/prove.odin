@@ -72,6 +72,7 @@ Prove :: struct {
 	solver:   string,
 	boxed:    map[i32]bool, // variables whose address is taken
 	aliases:  map[i32]Write, // of `for &x in`
+	parts:    map[i32]Part_Name, // of `x := &g.size[i]`
 	by_name:  map[string][dynamic]i32,
 	comments: map[Comment_At]string, // comments that have a line to themselves
 	used:     map[Comment_At]bool, // contracts and invariants that belong to something
@@ -158,6 +159,7 @@ load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 		collect_boxed(all, &c)
 	}
 	for &c in all.checks {
+		collect_parts(all, &c)
 		collect_prove_procs(all, &c)
 	}
 	for info in all.order {

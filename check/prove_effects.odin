@@ -231,11 +231,17 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 		}
 		return var_write(r, index), true
 	case ^ast.Deref_Expr:
+		if part, ok := named_write(r, n.expr); ok {
+			return part, false
+		}
 		type := type_in(r, n.expr)
 		if type.kind == .Pointer {
 			return {heap = type.elem.name, root = root_of(r, n.expr)}, true
 		}
 	case ^ast.Selector_Expr:
+		if part, ok := named_write(r, n.expr); ok {
+			return part, false
+		}
 		type := type_in(r, n.expr)
 		if type.kind == .Pointer {
 			w, top = {heap = type.elem.name, root = root_of(r, n.expr)}, true
@@ -248,6 +254,9 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 		}
 		return w, false
 	case ^ast.Index_Expr:
+		if part, ok := named_write(r, n.expr); ok {
+			return part, false
+		}
 		type := type_in(r, n.expr)
 		through := type.kind == .Pointer
 		if through {
@@ -465,6 +474,10 @@ grown_cell :: proc(r: ^Region, arg: ^ast.Expr, type: ^PType, root: Root) -> Writ
 		w, _ := write_to(r, unary.expr)
 		w.grows = true
 		return w
+	}
+	if part, ok := named_write(r, arg); ok {
+		part.grows = true
+		return part
 	}
 	return {heap = type.name, root = root, grows = true}
 }
