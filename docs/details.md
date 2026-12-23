@@ -117,6 +117,128 @@ need no mark: a factor or term that takes up more than half the bits of its unsi
 Operations whose type the checker cannot tell are left alone, and the count is printed. Packages that came with the
 compiler are used as they are, and so is their arithmetic.
 
+## Proofs
+
+The prover turns a procedure into questions for the solver [z3](https://github.com/Z3Prover/z3): can this index be out of
+range, can this sum overflow, can the promise be broken? If z3 shows that the answer is no for every input, the procedure
+is proved. Otherwise the report gives an input that breaks it, or says that the solver could not decide.
+
+```sh
+LINT_ARGS=-prove ./lint.sh ~/game/net      # what has a contract
+LINT_ARGS=-prove:all ./lint.sh ~/game/net  # every procedure, with one line for each
+```
+
+z3 is the one that `Z3` names, or `build/z3/bin/z3` in this repo, or the one on `PATH`. It was tested with z3
+5.5.0. The older 4.16.0 works too, but leaves 1 of the 149 procedures in the tests undecided.
+
+### What to write
+
+| comment | where | meaning |
+| --- | --- | --- |
+| `// requires: lo <= hi` | above a procedure | callers must see to this |
+| `// ensures: result >= lo` | above a procedure | the procedure promises this |
+| `// prove` | above a procedure | nothing to promise, but prove that it cannot fail |
+| `// invariant: sum >= 0` | above a loop | holds before the loop and after each turn |
+| `// invariant: n <= len(items)` | above a struct, or a field of it | holds for every value of this struct |
+| `// makes: q` | above a procedure | sets up `q`, whose invariant need not hold yet when it is called |
+| `// wraps: reason` | above a procedure, or on the line | arithmetic is meant to wrap |
+
+The conditions are Odin expressions, with a few additions:
+
+- `result`, or the names of the results
+- `old(x)`: what `x` was when the procedure was called
+- `a ==> b`: if `a`, then `b`
+- `forall i in 0..<n: items[i] >= 0`, and `exists` in the same way
+- `fresh(p)`: `p` is new memory, which nothing else points to
+- `index`, in the invariant of a loop: how many turns are done
+
+```odin
+// requires: len(items) > 0
+// ensures: forall i in 0..<len(items): items[i] <= result
+largest :: proc(items: []int) -> int {
+	most := items[0]
+	// invariant: forall i in 0..<index: items[i] <= most
+	for item in items {
+		most = max(most, item)
+	}
+	return most
+}
+```
+
+A call of a procedure with a contract is judged by the contract alone. A call of one without is judged by its body. Asserts
+at the top of a procedure count as `requires`, and also stop a caller that nobody proved, so prefer them where the condition
+is plain Odin.
+
+Many simple invariants of loops are found without your help. Write one when a report about code after or in a loop makes no
+sense to you: the prover knows nothing about a loop except its invariants.
+
+The invariant of a struct holds for every value of it that exists, unused array elements and zero values included. If the
+zero value breaks it, mark the procedure that sets it up with `// makes:`.
+
+### What a proof covers
+
+For every input that meets the `requires`, a proved procedure
+
+- keeps its `ensures` and the invariants,
+- stays within its arrays and slices, and follows no nil pointer,
+- does not overflow, divide by zero or lose bits in a cast, except where `wraps` allows it,
+- fails no `assert`, and meets the `requires` of what it calls.
+
+### What it does not cover
+
+- That a loop ends.
+- Other threads. A value read atomically can be anything, and a contract about shared memory speaks for one thread only.
+- Use after free. `-strict` does that.
+- Callers without a contract. They are trusted to meet the `requires` and the invariants. They must also not pass a pointer
+  into something that they pass whole in the same call.
+- Running out of memory, unless the code asks for the error.
+- Tests: they are not read, so what they do to globals is not seen.
+
+It takes these things as given:
+
+- The Odin compiler and z3 are right.
+- A procedure from `core:` or `base:` changes only what its arguments lead to. After a callback or a foreign procedure,
+  all memory and all globals are unknown.
+- Allocators and loggers do not touch the data of the program.
+- Code outside the package gives and keeps no pointer into the middle of an array element.
+
+If it meets code that it does not know, it reports `cannot prove`, with the line and the reason. The common ones are generic
+procedures with constant parameters, `or_break`, `#assert` in a loop, and some addresses of parts of bigger things.
+
+### Limits and speed
+
+A question gets about 10 seconds of work, a procedure two minutes, and up to 8 solvers run at the same time with at most
+2 GB each. What the solver said is kept in `~/.cache/odin-lint/answers`, so only procedures whose questions changed are
+asked again. A ballistics package takes 5 seconds the first time and a quarter of a second after that.
+
+### How well it works
+
+On real packages that were written without proofs in mind, with nothing added to them:
+
+| package | proved | not proved | not understood |
+| --- | --- | --- | --- |
+| age of wounds | 5 | 0 | 0 |
+| splashes | 11 | 0 | 0 |
+| hit zones | 15 | 3 | 1 |
+| ballistics | 7 | 6 | 0 |
+| motion of things | 5 | 5 | 1 |
+| rope | 4 | 9 | 0 |
+| flickering lights | 1 | 4 | 0 |
+| pools of liquid | 9 | 13 | 0 |
+| flying pieces | 2 | 7 | 1 |
+| soft bodies | 7 | 20 | 4 |
+| wounds | 14 | 29 | 7 |
+| network packets, mostly generic | 19 | 117 | 439 |
+
+"Not proved" is mostly not a bug: a condition that the author knew is written nowhere. In copies of two of these packages it
+was written down. One line, an invariant that a rope has between 2 and the most points, brought `rope` from 4 to 12 of 13.
+Two invariants and four `requires` brought `ballistics` from 7 to 13 of 13.
+
+Two tests look for errors in the prover itself. `tests/prove_fuzz.py` writes random procedures, runs them, and asks for a
+proof of a wrong result. `tests/prove_sums.py` tries every input of random small sums. The first has seen about 4,000
+procedures. It found false proofs in loops, which are fixed; the more than 900 since then had none. That is good evidence,
+not certainty.
+
 ## Help with compile errors
 
 Odin has too little public code for a model to know its library by heart, so it guesses names from Go or Rust and
@@ -163,3 +285,6 @@ a command that wrote no Odin, and a second or two on one that did. Its header sa
 Collections come from an `ols.json` above the file. One that is not listed there is looked for in the folders above:
 `wire:codec` is `wire/codec`, or else `codec`, in the nearest of them that has every package the file imports from
 `wire`. If there is none, the hook reports that it could not check the file.
+
+If a package has contracts, `odin-check.sh` also proves them, in at most 20 seconds (`ODIN_PROVE_TIMEOUT`). Without z3, or
+when the time is up, it says so and lets the edit pass.

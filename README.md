@@ -6,9 +6,12 @@ The Odin compiler accepts some serious mistakes, such as using memory after it w
 mistakes, and they also guess at library names that do not exist. odin-lint checks the code right after each edit and
 tells the model what is wrong, so it can fix it straight away.
 
+It can also go further and prove that a procedure is right, for every input. You write what the procedure promises in a
+comment; odin-lint shows that the code keeps the promise, or gives an input that breaks it.
+
 It plugs into [Claude Code](https://claude.com/claude-code). You can also run every part by hand, with no AI involved.
 
-## An example
+## An example: finding a bug
 
 This compiles without a warning:
 
@@ -31,10 +34,45 @@ odin-lint says:
 main.odin:9:2: [stale] `first` points into `items`, which `append(&items, i)` on line 8 may have changed: take it again after that line
 ```
 
+## An example: proving code
+
+The comments above a procedure say what it needs (`requires`) and what it promises (`ensures`):
+
+```odin
+// ensures: lo <= result && result <= hi
+middle :: proc(lo, hi: int) -> int {
+	return (lo + hi) / 2
+}
+```
+
+This looks fine and passes most tests. odin-lint finds two inputs that break it:
+
+```
+main.odin:18:2: [prove] `ensures: lo <= result && result <= hi` may not hold here, for example with hi = 1, lo = 9223372036854775806
+main.odin:18:10: [prove] `lo + hi` may not fit in int, for example with hi = 1, lo = 9223372036854775807
+```
+
+The first is a hole in the contract: nobody said that `lo` must not be larger than `hi`. The second is an overflow. This
+version is proved:
+
+```odin
+// requires: lo <= hi && lo >= 0
+// ensures: lo <= result && result <= hi
+middle :: proc(lo, hi: int) -> int {
+	return lo + (hi - lo) / 2
+}
+```
+
+A proved procedure also never reads past the end of an array, follows a nil pointer, overflows, divides by zero or fails
+an `assert`, for any input that meets its `requires`. [docs/details.md](docs/details.md#proofs) explains loops, structs
+and what a proof does not cover.
+
 ## What you get
 
 - **A check after every edit.** Runs the compiler with its strict flags, then looks for bugs the compiler lets through:
   use after free, stale pointers, leaks, ignored errors, nil pointers and data shared between threads without a lock.
+- **Proofs, where you ask for them.** A package with contracts is proved again after every edit. Code without contracts is
+  left alone.
 - **Better compile errors.** When the model calls something that does not exist, it is told what does, looked up in your
   own copy of Odin: ``there is no testing.errorf; use, from "core:testing": expectf``.
 - **Overflow checks for your tests.** Odin wraps integers in silence. `checked.sh` runs your tests so that they stop when
@@ -45,7 +83,8 @@ main.odin:9:2: [stale] `first` points into `items`, which `append(&items, i)` on
 
 ## Install
 
-It has only been tested on Linux. You need `git`, `jq` and Odin from December 2026 or later.
+It has only been tested on Linux. You need `git`, `jq` and Odin from December 2026 or later. For proofs you also need the
+solver [z3](https://github.com/Z3Prover/z3), which most package managers have; without it the rest still works.
 
 **1. Build it.** Keep the folder afterwards, as the next step links to it.
 
@@ -108,6 +147,8 @@ The three scripts do different jobs:
 ```sh
 ./lint.sh path/to/package                      # look for bugs
 ./checked.sh test path/to/package              # run tests, stop on overflow
+LINT_ARGS=-prove ./lint.sh path/to/package     # prove what has a contract
+LINT_ARGS=-prove:all ./lint.sh path/to/package # try every procedure, and list how each went
 LINT_ARGS=-strict ./lint.sh path/to/package    # strict mode
 odin check path/to/package 2>&1 | ./build/odin-lint -explain    # help with compile errors
 ```
@@ -147,14 +188,22 @@ So the help did not pay off there. That is one run with one small model (Haiku 5
 each edit. The most common cause of failure was old library names. The rules and the error help have covered those since,
 but the trial has not been repeated.
 
-**Proof.** Languages like [Rattle](https://github.com/anthropics/rattle) can prove that code is correct. odin-lint cannot.
-No report means that it found nothing, not that there is nothing to find.
+**Proving code.** It works well on code that computes: numbers, arrays, structs, loops. Of 190 procedures in eleven game
+libraries, it proves 80 with no help at all. Most others need a condition that is written nowhere: a ballistics library
+went from 7 of 13 to all 13 with six lines of contracts. Code that talks to the system, or that uses generic procedures a
+lot, is often more than the prover understands. It says so then, and does not call it proved.
+
+Is that as good as a language made for proofs, such as [Rattle](https://github.com/anthropics/rattle)? No. There, everything
+is proved; here, only what you put a contract on, and callers without a contract are not checked against it. The prover is
+also young. It has been tested on about 4,000 random procedures, but nobody has proved the prover.
+
+For code without contracts, no report means that it found nothing, not that there is nothing to find.
 
 ## Find your way around
 
 | Folder | Holds |
 |---|---|
-| `check/` | the checker, written in Odin |
+| `check/` | the checker and the prover, written in Odin |
 | `checked/` | the overflow checks that `checked.sh` adds |
 | `integrations/claude-code/` | the Claude Code scripts |
 | `rules/` | advice for the model |

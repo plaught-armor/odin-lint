@@ -68,6 +68,11 @@ A constant string or array takes no variable index: copy it to a variable first.
 ## Contracts
 
 - Assert what a procedure needs at its top, and what it promises before it returns.
+- odin-lint can prove a procedure for every input: write `// requires: lo <= hi` and
+  `// ensures: lo <= result` above it, `// invariant: ...` above a loop or a struct.
+  Worth it for index arithmetic, packing and containers. If it reports an input that
+  breaks a promise, fix the code or state the missing condition; never drop the
+  contract to silence it. (`prove`)
 - Give ids and units their own `distinct` type, so two of them cannot be swapped.
 - Switch over every enum value. `#partial` needs a comment saying why.
 - `#no_bounds_check` only on a measured hot loop, with an assert before the loop that
