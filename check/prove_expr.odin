@@ -154,12 +154,13 @@ ident_val :: proc(p: ^Prover, n: ^ast.Ident) -> Val {
 			return read_place(p, place, n)
 		}
 		if index, ok := contract_name(p, n.name, .Constant); ok {
-			return constant_val(p, entity(p.c, index), n)
+			return constant_val(p, index, n)
 		}
 		return refuse_proof(p, n, "`%s` in a contract is not a name known here", n.name)
 	}
-	if e, ok := entity(p.c, entity_at(p.c, n.pos.offset)); ok && e.kind == .Constant {
-		return constant_val(p, e, n)
+	index := entity_at(p.c, n.pos.offset)
+	if e, ok := entity(p.c, index); ok && e.kind == .Constant {
+		return constant_val(p, index, n)
 	}
 	return read_place(p, pplace_of(p, n), n)
 }
@@ -190,7 +191,8 @@ spec_place :: proc(p: ^Prover, name: string) -> (place: PPlace, ok: bool) {
 	return
 }
 
-constant_val :: proc(p: ^Prover, e: ^tf.Entity, node: ^ast.Node) -> Val {
+constant_val :: proc(p: ^Prover, index: i32, node: ^ast.Node) -> Val {
+	e := entity(p.c, index)
 	type := e.type < 0 ? nil : ptype_of(p.types, p.c.sem.types[e.type])
 	if type != nil {
 		#partial switch type.kind {
@@ -213,7 +215,20 @@ constant_val :: proc(p: ^Prover, e: ^tf.Entity, node: ^ast.Node) -> Val {
 			}
 		}
 	}
+	if at, known := p.all.constants[index]; known && type != nil && (type.kind == .Struct || type.kind == .Array) {
+		return written_constant(p, at, type)
+	}
 	return refuse_proof(p, node, "the prover does not understand the constant `%s`", e.name)
+}
+
+// A struct or an array, which the compiler does not give the value of.
+@(private = "file")
+written_constant :: proc(p: ^Prover, at: Constant_At, type: ^PType) -> Val {
+	c, spec, quiet := p.c, p.spec, p.quiet
+	p.c, p.spec, p.quiet = at.c, false, true
+	v := convert(p, val_of(p, at.value, type), type, at.value)
+	p.c, p.spec, p.quiet = c, spec, quiet
+	return v
 }
 
 // The compiler writes 3.5 as "7.0/2".
@@ -249,7 +264,7 @@ named_val :: proc(p: ^Prover, n: ^ast.Selector_Expr) -> (v: Val, ok: bool) {
 	}
 	index := entity_at(p.c, n.field.pos.offset)
 	if e, found := entity(p.c, index); found && e.kind == .Constant {
-		return constant_val(p, e, n), true
+		return constant_val(p, entity_at(p.c, n.field.pos.offset), n), true
 	}
 	base := entity(p.c, entity_at(p.c, ident.pos.offset)) or_return
 	if base.kind == .Import {
@@ -343,6 +358,10 @@ pplace_of :: proc(p: ^Prover, e: ^ast.Expr) -> PPlace {
 			return no_place(p, e, "`%s` in a contract is not a name known here", n.name)
 		}
 		index := entity_at(p.c, n.pos.offset)
+		if found, ok := entity(p.c, index); ok && found.kind == .Constant {
+			v := constant_val(p, index, n)
+			return {kind = .Value, base = v, from = v.type, type = v.type}
+		}
 		if is_global(p, index) && p.all.boxed[index] {
 			return no_place(p, e, "the address of the global `%s` is taken, so anything may change it", n.name)
 		}
@@ -429,8 +448,8 @@ element_place :: proc(p: ^Prover, n: ^ast.Index_Expr) -> PPlace {
 	base := behind_pointer(p, pplace_of(p, n.expr), n.expr)
 	#partial switch base.type.kind {
 	case .Array:
-		index := val_of(p, n.index)
-		if !is_whole_type(index.type) {
+		index := val_of(p, n.index, base.type.index)
+		if !is_whole_type(index.type) && base.type.index == nil {
 			return no_place(p, n, "the index `%s` is not an integer", short_text(p, n.index))
 		}
 		if !(index.whole && index.value >= 0 && index.value < i128(base.type.count)) {
@@ -1344,6 +1363,11 @@ compound_val :: proc(p: ^Prover, n: ^ast.Comp_Lit, want: ^PType) -> Val {
 compound_type :: proc(p: ^Prover, n: ^ast.Comp_Lit) -> ^PType {
 	if array, ok := n.type.derived.(^ast.Array_Type); ok && array.len != nil {
 		if counted, is_unary := array.len.derived.(^ast.Unary_Expr); is_unary && counted.op.kind == .Question {
+			for elem in n.elems {
+				if _, named := elem.derived.(^ast.Field_Value); named {
+					return nil // the highest one counts
+				}
+			}
 			return ptype_of(p.types, fmt.aprintf("[%d]%s", len(n.elems), type_name_from(p, array.elem)))
 		}
 	}
@@ -1354,12 +1378,17 @@ compound_type :: proc(p: ^Prover, n: ^ast.Comp_Lit) -> ^PType {
 elements :: proc(p: ^Prover, n: ^ast.Comp_Lit, type: ^PType, zero: string) -> string {
 	term := zero
 	for elem, i in n.elems {
+		at, value := i128(i), elem
 		if pair, named := elem.derived.(^ast.Field_Value); named {
-			refuse_proof(p, pair, "the prover does not understand `%s`", short_text(p, pair))
-			break
+			key := val_of(p, pair.field, type.index)
+			if !key.whole || type.kind != .Array {
+				refuse_proof(p, pair, "the prover does not understand `%s`", short_text(p, pair))
+				break
+			}
+			at, value = key.value, pair.value
 		}
-		v := convert(p, val_of(p, elem, type.elem), type.elem, elem)
-		term = name_term(p, fmt.aprintf("(Array Int %s)", type.elem.sort), fmt.aprintf("(store %s %d %s)", term, i, v.term), "array")
+		v := convert(p, val_of(p, value, type.elem), type.elem, value)
+		term = name_term(p, fmt.aprintf("(Array Int %s)", type.elem.sort), fmt.aprintf("(store %s %d %s)", term, at, v.term), "array")
 	}
 	return term
 }

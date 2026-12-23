@@ -39,6 +39,7 @@ PType :: struct {
 	signed:  bool, // Int, Enum
 	elem:    ^PType, // Array, Slice, Pointer
 	count:   int, // Array
+	index:   ^PType, // Array: the enum that counts its elements, or nil
 	fields:  []PField, // Struct
 	members: map[string]i128, // Enum
 	closed:  bool, // Enum: all members are known
@@ -54,16 +55,22 @@ PTypes :: struct {
 	declared: strings.Builder, // the solver's declarations for the structs seen so far
 }
 
-ptypes_init :: proc(t: ^PTypes, sem: ^tf.Semantics) {
+// The compiler writes a struct with many fields as "struct {17 fields...}".
+SHORTENED :: " fields...}"
+
+ptypes_init :: proc(t: ^PTypes, sem: ^tf.Semantics, spelled: map[i32]string) {
 	t.sem = sem
 	for text in sem.types {
 		t.written[text] = true
 	}
-	for &e in sem.entities {
+	for &e, i in sem.entities {
 		if e.kind != .Type || e.type < 0 || e.name == "" {
 			continue
 		}
 		text := sem.types[e.type]
+		if strings.has_suffix(text, SHORTENED) {
+			text = spelled[i32(i)] // "" if its source is not here
+		}
 		if old, seen := t.names[e.name]; seen && old != text {
 			text = ""
 		}
@@ -148,6 +155,10 @@ ptype_of :: proc(t: ^PTypes, text: string) -> ^PType {
 			named_type(t, type, made_of)
 		}
 	}
+	if type.kind == .Unknown {
+		// Nothing is known of its zero but that it is always the same.
+		fmt.sbprintf(&t.declared, "(declare-const %s Opaque)\n", smt_name("zero:", type.name))
+	}
 	return type
 }
 
@@ -171,11 +182,32 @@ array_type :: proc(t: ^PTypes, type: ^PType, s: string) {
 	close := strings.index_byte(s, ']')
 	count, ok := strconv.parse_int(s[1:close])
 	if !ok {
-		return // indexed by an enum, or a vector
+		index := ptype_of(t, s[1:close])
+		if count = members_in_a_row(index); count == 0 {
+			return
+		}
+		type.index = index
 	}
 	elem := ptype_of(t, s[close + 1:])
 	type.kind, type.elem, type.count = .Array, elem, count
 	type.sort = fmt.aprintf("(Array Int %s)", elem.sort)
+}
+
+// How many members an enum has, if they are 0, 1, 2 and so on without a gap. Otherwise 0.
+members_in_a_row :: proc(type: ^PType) -> int {
+	if type.kind != .Enum || !type.closed {
+		return 0
+	}
+	seen: map[i128]bool
+	for _, value in type.members {
+		seen[value] = true
+	}
+	for i in 0 ..< len(seen) {
+		if i128(i) not_in seen {
+			return 0
+		}
+	}
+	return len(seen)
 }
 
 @(private = "file")
@@ -357,6 +389,7 @@ zero_of :: proc(type: ^PType) -> (term: string, ok: bool) {
 		strings.write_string(&b, ")")
 		return strings.to_string(b), true
 	case .Unknown:
+		return smt_name("zero:", type.name), true
 	}
 	return "", false
 }

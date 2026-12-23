@@ -32,8 +32,10 @@ case " ${LINT_ARGS:-} " in *" -strict "* | *" -prove "* | *" -prove:all "*)
 		done
 	fi ;;
 esac
-# One of 16 files that are reused, so nothing has to be deleted. The lock keeps two runs from sharing one.
-slot="${XDG_CACHE_HOME:-$HOME/.cache}/odin-lint/semantics-$(($(cksum <<<"$target" | cut -d' ' -f1) % 16))"
+# One of 16 files that are reused, so nothing has to be deleted. The lock keeps two runs from sharing one. Proofs take
+# long, so they have files of their own: nothing else waits for them.
+case " ${LINT_ARGS:-} " in *" -prove"*) kind=prove ;; *) kind=semantics ;; esac
+slot="${XDG_CACHE_HOME:-$HOME/.cache}/odin-lint/$kind-$(($(cksum <<<"$target" | cut -d' ' -f1) % 16))"
 mkdir -p "$(dirname "$slot")"
 if command -v flock >/dev/null; then exec 9>"$slot.lock"; flock 9; fi
 sem="$slot.json"

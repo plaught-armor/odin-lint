@@ -1,7 +1,5 @@
 package holds
 
-import "core:slice"
-
 // Growing, packing, floats, results of errors, and procedures that use each other.
 
 // ensures: len(list^) == old(len(list^)) + 1
@@ -200,9 +198,4 @@ constant_table :: proc() -> int {
 		best = max(best, x)
 	}
 	return best
-}
-
-@(private)
-unused_import :: proc(s: []int) -> bool {
-	return slice.contains(s, 0)
 }

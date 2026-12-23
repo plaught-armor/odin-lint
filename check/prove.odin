@@ -60,6 +60,12 @@ Comment_At :: struct {
 	line: int,
 }
 
+// Where the value of a constant is written.
+Constant_At :: struct {
+	c:     ^Check,
+	value: ^ast.Expr,
+}
+
 Prove :: struct {
 	checks:   []Check,
 	types:    PTypes,
@@ -70,6 +76,7 @@ Prove :: struct {
 	by_name:  map[string][dynamic]i32,
 	comments: map[Comment_At]string, // comments that have a line to themselves
 	used:     map[Comment_At]bool, // contracts and invariants that belong to something
+	constants: map[i32]Constant_At,
 	procs:    map[i32]^PProc,
 	order:    [dynamic]^PProc,
 }
@@ -126,7 +133,12 @@ load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 		append(&checks, c)
 	}
 	all.checks = checks[:]
-	ptypes_init(&all.types, sem)
+	spelled: map[i32]string
+	for &c in all.checks {
+		collect_long_structs(&c, &spelled)
+		collect_constants(all, &c)
+	}
+	ptypes_init(&all.types, sem, spelled)
 	for &e, i in sem.entities {
 		// The compiler gives the variable of `for &x in` a package, as if it were a package variable.
 		for &c in all.checks {
@@ -153,6 +165,88 @@ load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 		read_contract(all, info)
 	}
 	settle_effects(all)
+}
+
+// Writes out the structs that the compiler only gives the number of fields of.
+@(private = "file")
+collect_long_structs :: proc(c: ^Check, spelled: ^map[i32]string) {
+	Found :: struct {
+		c:       ^Check,
+		spelled: ^map[i32]string,
+	}
+	found := Found{c, spelled}
+	each_constant(c, &found, proc(data: rawptr, name, value: ^ast.Expr) {
+		found := (^Found)(data)
+		type, is_struct := value.derived.(^ast.Struct_Type)
+		index := entity_at(found.c, name.pos.offset)
+		if is_struct && strings.has_suffix(entity_type(found.c, index), SHORTENED) {
+			found.spelled[index] = struct_text(found.c, type)
+		}
+	})
+}
+
+// A struct as the compiler writes it, or "" if it is no plain one.
+@(private = "file")
+struct_text :: proc(c: ^Check, type: ^ast.Struct_Type) -> string {
+	if type.is_packed || type.is_raw_union || type.poly_params != nil || type.fields == nil {
+		return ""
+	}
+	b := strings.builder_make()
+	strings.write_string(&b, "struct {")
+	for field in type.fields.list {
+		for name in field.names {
+			text := entity_type(c, entity_at(c, name.pos.offset))
+			if text == "" {
+				return ""
+			}
+			fmt.sbprintf(&b, "%s: %s, ", text_of(c, name), text)
+		}
+	}
+	strings.write_string(&b, "}")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+collect_constants :: proc(all: ^Prove, c: ^Check) {
+	Found :: struct {
+		all: ^Prove,
+		c:   ^Check,
+	}
+	found := Found{all, c}
+	each_constant(c, &found, proc(data: rawptr, name, value: ^ast.Expr) {
+		found := (^Found)(data)
+		if index := entity_at(found.c, name.pos.offset); index >= 0 {
+			found.all.constants[index] = {found.c, value}
+		}
+	})
+}
+
+// Calls `see` for every `name :: value`.
+@(private = "file")
+each_constant :: proc(c: ^Check, data: rawptr, see: proc(data: rawptr, name, value: ^ast.Expr)) {
+	Seer :: struct {
+		data: rawptr,
+		see:  proc(data: rawptr, name, value: ^ast.Expr),
+	}
+	seer := Seer{data, see}
+	visit := ast.Visitor {
+		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			if node == nil {
+				return nil
+			}
+			seer := (^Seer)(v.data)
+			if decl, ok := node.derived.(^ast.Value_Decl); ok && !decl.is_mutable && len(decl.names) == len(decl.values) {
+				for name, i in decl.names {
+					seer.see(seer.data, name, decl.values[i])
+				}
+			}
+			return v
+		},
+		data = &seer,
+	}
+	for decl in c.file.decls {
+		ast.walk(&visit, decl)
+	}
 }
 
 @(private = "file")

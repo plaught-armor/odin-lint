@@ -461,6 +461,13 @@ is_harmless :: proc(callee: Callee) -> bool {
 	switch callee.pkg {
 	case "fmt", "log", "math", "time":
 		return !strings.has_prefix(callee.name, "sb") && !strings.has_prefix(callee.name, "bprint")
+	case "linalg", "rand", "ease", "bits":
+		for way in ([]string{"^", "[]", "[dynamic]", "map[", "proc("}) {
+			if strings.contains(strings.trim_prefix(callee.type, "proc"), way) {
+				return false // it may write there
+			}
+		}
+		return !strings.contains(callee.type, "rawptr")
 	}
 	return false
 }

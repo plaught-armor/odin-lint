@@ -146,6 +146,10 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 			return
 		}
 	}
+	if type, ok := entity(p.c, entity_at(p.c, over.pos.offset)); ok && type.kind == .Type {
+		members_range(p, loop, n, type_from(p, over))
+		return
+	}
 	loop.over = pplace_of(p, over)
 	if p.refused != "" {
 		return
@@ -165,6 +169,19 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 	case:
 		refuse_proof(p, n, "the prover does not know loops over `%s`", type.name)
 	}
+}
+
+// `for kind in Kind`
+@(private = "file")
+members_range :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt, type: ^PType) {
+	count := members_in_a_row(type)
+	if count == 0 {
+		refuse_proof(p, n, "the prover does not know loops over `%s`", type.name)
+		return
+	}
+	loop.kind = .Range
+	loop.low, loop.high = int_val(0, type), int_val(i128(count - 1), type)
+	loop.closed = true
 }
 
 @(private = "file")
@@ -227,7 +244,10 @@ loop_condition :: proc(p: ^Prover, loop: ^Turning) -> string {
 			term = val_of(p, loop.cond).term
 		}
 	case .Range:
-		high := convert(p, val_of(p, loop.high_expr, loop.high.type), loop.high.type, loop.high_expr)
+		high := loop.high
+		if loop.high_expr != nil {
+			high = convert(p, val_of(p, loop.high_expr, high.type), high.type, loop.high_expr)
+		}
 		if loop.backwards {
 			if high.term != loop.high.term {
 				refuse_proof(p, loop.node, "the end of this backwards loop may change while it runs")
@@ -552,8 +572,8 @@ guess_limits :: proc(g: ^Guesses, loop: ^Turning) {
 		at := position(p, loop)
 		if loop.backwards {
 			guess(g, "limit", "(or (= %s 0) (<= %s (+ %s 1)))", turn, loop.low.term, at)
-		} else if is_known_here(p, loop.high_expr) {
-			high := quiet_val(p, loop.high_expr).term
+		} else if loop.high_expr == nil || is_known_here(p, loop.high_expr) {
+			high := loop.high_expr == nil ? loop.high.term : quiet_val(p, loop.high_expr).term
 			guess(g, "limit", "(or (= %s 0) (<= %s (+ %s %d)))", turn, at, high, loop.closed ? 1 : 0)
 		}
 	case .Elements, .Slice, .Text:

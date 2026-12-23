@@ -148,7 +148,7 @@ outside_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, callee: Callee) -> []Val 
 	args: [dynamic]Val
 	results := results_of(callee.type)
 	for arg in call.args {
-		type := callee.pkg == "math" && len(results) == 1 ? ptype_of(p.types, results[0]) : nil
+		type := callee.pkg == "math" && len(results) == 1 && !strings.contains(results[0], "$") ? ptype_of(p.types, results[0]) : nil
 		if callee.pkg == "math" || calls_something(arg) || !is_text(arg) {
 			append(&args, val_of(p, arg, type))
 		}
@@ -159,7 +159,13 @@ outside_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, callee: Callee) -> []Val 
 	p.trusts[fmt.aprintf("%s.%s", callee.pkg, callee.called)] = true
 	vals: [dynamic]Val
 	for result in results {
-		append(&vals, unknown_val(p, ptype_of(p.types, result), callee.called))
+		type := ptype_of(p.types, result)
+		if strings.contains(result, "$") {
+			if type = bound_type(p, callee, result, args[:]); type == nil {
+				return one(refuse_proof(p, call, "the prover does not know the type of `%s`", short_text(p, call)))
+			}
+		}
+		append(&vals, unknown_val(p, type, callee.called))
 	}
 	if callee.pkg == "math" && len(args) == 1 && len(vals) == 1 && vals[0].type.kind == .Float {
 		mode := ""
@@ -181,6 +187,33 @@ outside_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, callee: Callee) -> []Val 
 		}
 	}
 	return vals[:]
+}
+
+// What `result` is in this call of a generic procedure: "$T" where a parameter is "$T" or "$T/[$N]$E", or its "$E".
+@(private = "file")
+bound_type :: proc(p: ^Prover, callee: Callee, result: string, args: []Val) -> ^PType {
+	open := strings.index_byte(callee.type, '(')
+	close := strings.index(callee.type, ") ->")
+	if open < 0 || close < open {
+		return nil
+	}
+	for param, i in split_top(callee.type[open + 1:close]) {
+		if i >= len(args) || args[i].type == nil || strings.has_prefix(args[i].type.name, "untyped") {
+			continue
+		}
+		type := args[i].type
+		name := param
+		if slash := strings.index_byte(param, '/'); slash >= 0 {
+			name = param[:slash]
+			if strings.has_suffix(param[slash:], fmt.tprintf("]%s", result)) && type.kind == .Array {
+				return type.elem
+			}
+		}
+		if name == result {
+			return type
+		}
+	}
+	return nil
 }
 
 @(private = "file")

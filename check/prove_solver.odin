@@ -6,6 +6,7 @@ import "core:odin/tokenizer"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 /*
 What is asked of the solver, and how its answers are read.
@@ -30,6 +31,8 @@ Question :: struct {
 	key:     string, // of a guess
 	shows:   []string, // the names whose values are asked for
 	asked:   bool,
+	from:    int, // where it stands in the script
+	to:      int,
 	answer:  Answer,
 	example: string,
 }
@@ -45,7 +48,17 @@ Answer :: enum {
 // One million is about a third of a second. The clock is only for questions that hang.
 STEPS :: 30_000_000
 GUESS_STEPS :: 2_000_000
+EXACT_STEPS :: 6_000_000
 MOST_MILLISECONDS :: 60_000
+// Of one procedure. Exact floats get less: what they do not settle in seconds they seldom settle in minutes.
+MOST_SECONDS := [Pass]int {
+	.Abstract = 120,
+	.Exact    = 30,
+}
+
+// Stand for the limits until the script is written.
+FULL_LIMIT :: "FULL_LIMIT"
+GUESS_LIMIT :: "GUESS_LIMIT"
 
 write :: proc(p: ^Prover, format: string, args: ..any) {
 	fmt.sbprintf(&p.out, format, ..args)
@@ -109,8 +122,9 @@ ask :: proc(p: ^Prover, q: Question, goal: string) {
 	q.asked = (q.kind == .Guess) == p.guessing
 	if q.asked {
 		id := len(p.questions)
+		q.from = strings.builder_len(p.out)
 		write(p, "(push 1)")
-		write(p, "(set-option :rlimit %d)", q.kind == .Guess || q.kind == .Sane ? GUESS_STEPS : STEPS)
+		write(p, "(set-option :rlimit %s)", q.kind == .Guess || q.kind == .Sane ? GUESS_LIMIT : FULL_LIMIT)
 		write(p, "(assert %s)", p.state.pc)
 		write(p, q.kind == .Sane ? "(assert %s)" : "(assert (not %s))", goal)
 		write(p, "(echo \"#%d\")\n(check-sat)", id)
@@ -118,6 +132,7 @@ ask :: proc(p: ^Prover, q: Question, goal: string) {
 			q.shows = write_shows(p)
 		}
 		write(p, "(echo \"#end\")\n(pop 1)")
+		q.to = strings.builder_len(p.out)
 		append(&p.questions, q)
 	}
 	if q.kind != .Sane {
@@ -290,26 +305,150 @@ float_text :: proc(s: string) -> string {
 
 MOST_SOLVERS :: 8
 
-// Runs one solver for each of the procedures, several at a time.
-solve_all :: proc(all: ^Prove, provers: []^Prover) {
-	for start := 0; start < len(provers); start += MOST_SOLVERS {
-		batch := provers[start:min(start + MOST_SOLVERS, len(provers))]
-		running: [MOST_SOLVERS]os.Process
-		for p, i in batch {
-			running[i] = start_solver(all, p, i)
+// How floats are written for a script that takes their arithmetic as unknown functions. What can be proved without
+// knowing what `x + y` is, as most of what is about indexes, is proved in no time then.
+ABSTRACT :: [][2]string {
+	{"(_ FloatingPoint 5 11)", "F16"},
+	{"(_ FloatingPoint 8 24)", "F32"},
+	{"(_ FloatingPoint 11 53)", "F64"},
+	{"(_ +zero 5 11)", "F16.zero"},
+	{"(_ +zero 8 24)", "F32.zero"},
+	{"(_ +zero 11 53)", "F64.zero"},
+	{"((_ to_fp 5 11) RNE ", "(F16.from "},
+	{"((_ to_fp 8 24) RNE ", "(F32.from "},
+	{"((_ to_fp 11 53) RNE ", "(F64.from "},
+	{"((_ to_fp 5 11) ", "(F16.of "},
+	{"((_ to_fp 8 24) ", "(F32.of "},
+	{"((_ to_fp 11 53) ", "(F64.of "},
+	{"(fp.roundToIntegral ", "(u.round."},
+	{" RNE ", " "},
+	{"(fp.", "(u."},
+}
+
+@(private = "file")
+declare_abstract :: proc(b: ^strings.Builder) {
+	for bits in ([]int{16, 32, 64}) {
+		fmt.sbprintf(b, "(declare-sort F%d 0)\n", bits)
+	}
+	for bits in ([]int{16, 32, 64}) {
+		fmt.sbprintf(b, "(declare-const F%d.zero F%d)\n(declare-fun F%d.of ((_ BitVec %d)) F%d)\n", bits, bits, bits, bits, bits)
+		for from in ([]int{16, 32, 64}) {
+			fmt.sbprintf(b, "(declare-fun F%d.from (F%d) F%d)\n", bits, from, bits)
 		}
-		for p, i in batch {
-			if _, err := os.process_wait(running[i]); err != nil {
+		for name in ([]string{"add", "sub", "mul", "div", "rem"}) {
+			fmt.sbprintf(b, "(declare-fun u.%s (F%d F%d) F%d)\n", name, bits, bits, bits)
+		}
+		for name in ([]string{"neg", "abs", "sqrt", "round.RTN", "round.RTP", "round.RTZ", "round.RNE", "round.RNA"}) {
+			fmt.sbprintf(b, "(declare-fun u.%s (F%d) F%d)\n", name, bits, bits)
+		}
+		for name in ([]string{"lt", "leq", "gt", "geq", "eq"}) {
+			fmt.sbprintf(b, "(declare-fun u.%s (F%d F%d) Bool)\n", name, bits, bits)
+		}
+		for name in ([]string{"isNaN", "isInfinite", "isZero", "isNegative", "isPositive"}) {
+			fmt.sbprintf(b, "(declare-fun u.%s (F%d) Bool)\n", name, bits)
+		}
+	}
+}
+
+// The script for one solver. The second time it leaves out what the first has proved.
+@(private = "file")
+script_text :: proc(all: ^Prove, p: ^Prover, pass: Pass) -> string {
+	b := strings.builder_make()
+	if pass == .Abstract {
+		declare_abstract(&b)
+	}
+	strings.write_string(&b, strings.to_string(all.types.declared))
+	out := strings.to_string(p.out)
+	at := 0
+	for q in p.questions {
+		if pass == .Exact && q.answer == .Proved {
+			strings.write_string(&b, out[at:q.from])
+			at = q.to
+		}
+	}
+	strings.write_string(&b, out[at:])
+	text, _ := strings.replace_all(strings.to_string(b), FULL_LIMIT, pass == .Exact && has_floats(p) ? fmt.tprint(EXACT_STEPS) : fmt.tprint(STEPS))
+	text, _ = strings.replace_all(text, GUESS_LIMIT, fmt.tprint(GUESS_STEPS))
+	if pass == .Abstract {
+		for pair in ABSTRACT {
+			text, _ = strings.replace_all(text, pair[0], pair[1])
+		}
+	}
+	return text
+}
+
+Pass :: enum {
+	Abstract, // floats are not looked into: "it cannot" is right, "it can" may not be
+	Exact,
+}
+
+has_floats :: proc(p: ^Prover) -> bool {
+	return strings.contains(strings.to_string(p.out), "FloatingPoint")
+}
+
+// Runs one solver for each of the procedures. The questions left open without knowing floats are asked once more, except
+// guesses: a loop that needs such a one is rare.
+solve_all :: proc(all: ^Prove, provers: []^Prover) {
+	easy, hard: [dynamic]^Prover
+	for p in provers {
+		append(has_floats(p) ? &easy : &hard, p)
+	}
+	solve_pass(all, easy[:], .Abstract)
+	for p in easy {
+		open := false
+		for &q in p.questions {
+			if q.answer != .Proved {
+				q.answer, q.example = .None, ""
+				open ||= q.kind != .Guess
+			}
+		}
+		if open {
+			append(&hard, p)
+		}
+	}
+	solve_pass(all, hard[:], .Exact)
+}
+
+// Several at a time; the next one starts as soon as one is done.
+@(private = "file")
+solve_pass :: proc(all: ^Prove, provers: []^Prover, pass: Pass) {
+	Run :: struct {
+		process: os.Process,
+		p:       ^Prover, // nil: nothing runs here
+	}
+	runs: [MOST_SOLVERS]Run
+	next, done := 0, 0
+	for done < len(provers) {
+		for &run, i in runs {
+			if run.p == nil {
+				if next < len(provers) {
+					run = {start_solver(all, provers[next], i, pass), provers[next]}
+					next += 1
+				}
+				continue
+			}
+			_, err := os.process_wait(run.process, time.Millisecond)
+			if err == os.General_Error.Timeout {
+				continue
+			}
+			if err != nil {
 				fail("cannot wait for the solver", err)
 			}
-			said, err := os.read_entire_file(answer_path(all, i), context.allocator)
-			if err != nil {
-				fail("cannot read what the solver said", err)
-			}
-			if complaint := read_answers(p, string(said)); complaint != "" && p.complaint == "" {
-				p.complaint = complaint
-			}
+			take_answers(all, run.p, i)
+			run.p = nil
+			done += 1
 		}
+	}
+}
+
+@(private = "file")
+take_answers :: proc(all: ^Prove, p: ^Prover, i: int) {
+	said, err := os.read_entire_file(answer_path(all, i), context.allocator)
+	if err != nil {
+		fail("cannot read what the solver said", err)
+	}
+	if complaint := read_answers(p, string(said)); complaint != "" && p.complaint == "" {
+		p.complaint = complaint
 	}
 }
 
@@ -319,9 +458,9 @@ answer_path :: proc(all: ^Prove, i: int) -> string {
 }
 
 @(private = "file")
-start_solver :: proc(all: ^Prove, p: ^Prover, i: int) -> os.Process {
+start_solver :: proc(all: ^Prove, p: ^Prover, i: int, pass: Pass) -> os.Process {
 	script := fmt.aprintf("%s/%d.smt2", all.folder, i)
-	text := strings.concatenate({strings.to_string(all.types.declared), strings.to_string(p.out)})
+	text := script_text(all, p, pass)
 	if err := os.write_entire_file(script, transmute([]u8)text); err != nil {
 		fail("cannot write", script, err)
 	}
@@ -330,7 +469,7 @@ start_solver :: proc(all: ^Prove, p: ^Prover, i: int) -> os.Process {
 		fail("cannot write", answer_path(all, i), err)
 	}
 	defer os.close(out)
-	process, start_err := os.process_start({command = {all.solver, "-memory:2048", "-T:600", fmt.aprintf("-t:%d", MOST_MILLISECONDS), script}, stdout = out, stderr = out})
+	process, start_err := os.process_start({command = {all.solver, "-memory:2048", fmt.aprintf("-T:%d", MOST_SECONDS[pass]), fmt.aprintf("-t:%d", MOST_MILLISECONDS), script}, stdout = out, stderr = out})
 	if start_err != nil {
 		fail("cannot start the solver", all.solver, start_err, "(install z3, or set Z3 to its path)")
 	}

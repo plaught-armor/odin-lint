@@ -7,9 +7,9 @@ package holds
 largest :: proc(s: []int) -> int {
 	assert(len(s) > 0)
 	best := s[0]
-	// invariant: forall k in 0..<i: best >= s[k]
+	// invariant: forall k in 0..<index: best >= s[k]
 	// invariant: exists k in 0..<len(s): best == s[k]
-	for v, i in s {
+	for v in s {
 		if v > best {
 			best = v
 		}
@@ -56,8 +56,8 @@ swap :: proc(a, b: ^int) {
 
 // ensures: forall i in 0..<len(s): s[i] == value
 fill :: proc(s: []u8, value: u8) {
-	// invariant: forall k in 0..<i: s[k] == value
-	for &x, i in s {
+	// invariant: forall k in 0..<index: s[k] == value
+	for &x in s {
 		x = value
 	}
 }
