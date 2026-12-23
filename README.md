@@ -89,7 +89,7 @@ solver [z3](https://github.com/Z3Prover/z3), which most package managers have; w
 **1. Build it.** Keep the folder afterwards, as the next step links to it.
 
 ```sh
-git clone git@github.com:plaught-armor/odin-lint.git
+git clone https://github.com/plaught-armor/odin-lint.git
 cd odin-lint
 ./build.sh
 ```
@@ -111,7 +111,7 @@ ln -s "$PWD/rules/odin.md" ~/.claude/rules/
       {
         "matcher": "Edit|Write",
         "hooks": [
-          {"type": "command", "command": "bash \"$HOME/.claude/hooks/odin-check.sh\"", "timeout": 45}
+          {"type": "command", "command": "bash \"$HOME/.claude/hooks/odin-check.sh\"", "timeout": 90}
         ]
       },
       {
@@ -190,7 +190,7 @@ but the trial has not been repeated.
 
 **Proving code.** It works well on code that computes: numbers, arrays, structs, loops. Of 190 procedures in eleven game
 libraries, it proves 80 with no help at all. Most others need a condition that is written nowhere: a ballistics library
-went from 7 of 13 to all 13 with six lines of contracts. Code that talks to the system, or that uses generic procedures a
+went from 7 of 13 to all 13 with seven lines of contracts. Code that talks to the system, or that uses generic procedures a
 lot, is often more than the prover understands. It says so then, and does not call it proved.
 
 Is that as good as a language made for proofs, such as [Rattle](https://github.com/anthropics/rattle)? No. There, everything

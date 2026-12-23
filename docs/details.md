@@ -87,6 +87,7 @@ Limits:
 - It does not cover leaks, races, overflow (see below), nil, a bad index, or freeing with another allocator than the
   one that allocated. Nil and a bad index stop the program.
 - `_test.odin` files are not checked.
+- It is known to crash on one large package. The other parts are not affected.
 - Packages imported by a relative path are checked along with the one named, and what is refused in them is reported
   too. A `// trusted` mark on the import leaves a package out. A short list of core packages (`TRUSTED_CORE` in
   `check/strict.odin`) can be used for the calls it knows to be harmless; any other import, such as one from a
@@ -233,7 +234,7 @@ On real packages that were written without proofs in mind, with nothing added to
 
 "Not proved" is mostly not a bug: a condition that the author knew is written nowhere. In copies of two of these packages it
 was written down. One line, an invariant that a rope has between 2 and the most points, brought `rope` from 4 to 12 of 13.
-Two invariants and four `requires` brought `ballistics` from 7 to 13 of 13.
+Two invariants, four `requires` and one `ensures` brought `ballistics` from 7 to 13 of 13.
 
 Two tests look for errors in the prover itself. `tests/prove_fuzz.py` writes random procedures, runs them, and asks for a
 proof of a wrong result. `tests/prove_sums.py` tries every input of random small sums. The first has seen about 4,000
