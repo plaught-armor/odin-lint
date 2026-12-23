@@ -340,12 +340,16 @@ var_place :: proc(p: ^Prover, index: i32) -> PPlace {
 		return place
 	}
 	type := ptype_of(p.types, entity_type(p.c, index))
+	object := ""
 	if v, ok := p.state.vars[index]; ok {
 		type = v.type
-		if p.all.boxed[index] {
-			kind: PPlace_Kind = type.kind == .Array ? .Row : .Heap
-			return {kind = kind, object = v.term, index = "0", from = type, type = type}
-		}
+		object = v.term
+	} else if is_global(p, index) && p.all.boxed[index] {
+		object = global_object(p, index)
+	}
+	if object != "" && p.all.boxed[index] {
+		kind: PPlace_Kind = type.kind == .Array ? .Row : .Heap
+		return {kind = kind, object = object, index = "0", from = type, type = type}
 	}
 	return {kind = .Var, entity = index, from = type, type = type}
 }
@@ -373,9 +377,6 @@ pplace_of :: proc(p: ^Prover, e: ^ast.Expr) -> PPlace {
 		if found, ok := entity(p.c, index); ok && found.kind == .Constant {
 			v := constant_val(p, index, n)
 			return {kind = .Value, base = v, from = v.type, type = v.type}
-		}
-		if is_global(p, index) && p.all.boxed[index] {
-			return no_place(p, e, "the address of the global `%s` is taken, so anything may change it", n.name)
 		}
 		return var_place(p, index)
 	case ^ast.Selector_Expr:
@@ -436,7 +437,7 @@ field_place :: proc(p: ^Prover, base: PPlace, name: string, node: ^ast.Node) -> 
 		if at := strings.index_byte("rgba", name[0]); len(name) == 1 && at >= 0 && at < type.count {
 			return with_step(base, {from = type, index = fmt.aprint(at)}, type.elem)
 		}
-		if place, ok := swizzled(p, base, name, node); ok {
+		if place, ok := swizzled(p, base, name); ok {
 			return place
 		}
 	case .Unknown:

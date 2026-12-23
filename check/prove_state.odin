@@ -93,6 +93,8 @@ Prover :: struct {
 	frame:     ^PFrame,
 	inlined:   [dynamic]Inlined,
 	declared:  map[string]bool, // first values of globals and heaps
+	addresses: [dynamic]string, // of globals
+	first_next: string, // `next` at the start: every older object is below it
 	bound:     [dynamic]string, // variables of the quantifiers around this
 	uses:      ^[dynamic]Bound_Use, // where the elements that a quantifier speaks of are noted
 	spec:      bool, // reading a contract
@@ -187,6 +189,24 @@ first_global :: proc(p: ^Prover, index: i32) -> Val {
 		write(p, "(declare-const %s %s)", name, type.sort)
 	}
 	return {term = name, type = type}
+}
+
+/*
+The object of a global whose address is taken. It is older than anything that the procedure makes, so a pointer that
+came from outside may point to it.
+*/
+global_object :: proc(p: ^Prover, index: i32) -> string {
+	name := smt_name("address of ", fmt.aprintf("%s %d", entity(p.c, index).name, index))
+	if name not_in p.declared {
+		p.declared[name] = true
+		write(p, "(declare-const %s Int)", name)
+		write(p, "(assert (and (< 0 %s) (< %s %s)))", name, name, p.first_next)
+		for other in p.addresses {
+			write(p, "(assert (not (= %s %s)))", name, other)
+		}
+		append(&p.addresses, name)
+	}
+	return name
 }
 
 new_object :: proc(p: ^Prover) -> string {
@@ -298,6 +318,8 @@ PStep :: struct {
 	from:  ^PType, // a struct, or an array
 	field: int, // of a struct
 	index: string, // of an array
+	picks: []int, // of an array, for `v.xz`: these elements of it, as an array
+	made:  ^PType, // the type of that one
 }
 
 PPlace :: struct {
@@ -349,6 +371,9 @@ read_place :: proc(p: ^Prover, place: PPlace, node: ^ast.Node) -> Val {
 	}
 	term := v.term
 	for step in place.path {
+		if len(step.picks) > 0 {
+			term = name_term(p, step.from.sort, term, "array")
+		}
 		term = part_of(step, term)
 	}
 	return settled(p, {term = name_term(p, place.type.sort, term), type = place.type})
@@ -358,6 +383,13 @@ read_place :: proc(p: ^Prover, place: PPlace, node: ^ast.Node) -> Val {
 part_of :: proc(step: PStep, term: string) -> string {
 	if step.from.kind == .Struct {
 		return fmt.aprintf("(%s %s)", field_name(step.from, step.from.fields[step.field].name), term)
+	}
+	if len(step.picks) > 0 {
+		picked, _ := zero_of(step.made)
+		for at, i in step.picks {
+			picked = fmt.aprintf("(store %s %d (select %s %d))", picked, i, term, at)
+		}
+		return picked
 	}
 	return fmt.aprintf("(select %s %s)", term, step.index)
 }
@@ -371,6 +403,15 @@ replaced :: proc(p: ^Prover, whole: string, path: []PStep, part: string) -> stri
 	step := path[0]
 	base := name_term(p, step.from.sort, whole)
 	inner := replaced(p, part_of(step, base), path[1:], part)
+	if len(step.picks) > 0 {
+		// In this order, as `v.xx = {1, 2}` leaves the 2.
+		inner = name_term(p, step.made.sort, inner, "array")
+		all := base
+		for at, i in step.picks {
+			all = fmt.aprintf("(store %s %d (select %s %d))", all, at, inner, i)
+		}
+		return all
+	}
 	if step.from.kind == .Array || step.from.kind == .Matrix {
 		return fmt.aprintf("(store %s %s %s)", base, step.index, inner)
 	}

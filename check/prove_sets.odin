@@ -378,13 +378,13 @@ matrix_result :: proc(p: ^Prover, op: tokenizer.Token_Kind, a, b: Val) -> ^PType
 	return nil
 }
 
-// `v.xz`: some elements of a vector, as a new vector. Odin allows writing to them too; the prover does not.
-swizzled :: proc(p: ^Prover, base: PPlace, name: string, node: ^ast.Node) -> (place: PPlace, ok: bool) {
+// `v.xz`: some elements of a vector, as a vector.
+swizzled :: proc(p: ^Prover, base: PPlace, name: string) -> (place: PPlace, ok: bool) {
 	type := base.type
 	if len(name) < 2 || len(name) > 4 {
 		return
 	}
-	at: [4]int
+	at := make([]int, len(name))
 	for letters in ([]string{"xyzw", "rgba"}) {
 		fits := true
 		for i in 0 ..< len(name) {
@@ -397,16 +397,8 @@ swizzled :: proc(p: ^Prover, base: PPlace, name: string, node: ^ast.Node) -> (pl
 		}
 	}
 	made := ptype_of(p.types, fmt.aprintf("[%d]%s", len(name), type.elem.name))
-	zero, known := zero_of(made)
-	if !ok || !known {
+	if _, known := zero_of(made); !ok || !known {
 		return {}, false
 	}
-	whole := read_place(p, base, node)
-	term := zero
-	for i in 0 ..< len(name) {
-		part := settled(p, {term = fmt.aprintf("(select %s %d)", whole.term, at[i]), type = type.elem})
-		term = fmt.aprintf("(store %s %d %s)", term, i, part.term)
-	}
-	v := Val{term = name_term(p, made.sort, term, "array"), type = made}
-	return {kind = .Value, base = v, from = made, type = made}, true
+	return with_step(base, {from = type, picks = at, made = made}, made), true
 }

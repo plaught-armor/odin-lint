@@ -488,6 +488,7 @@ run_one :: proc(all: ^Prove, info: ^PProc, dropped: map[string]bool, guessing: b
 		return p
 	}
 	p.state.next = unknown_term(p, "Int", "next")
+	p.first_next = p.state.next
 	fact(p, fmt.aprintf("(< 0 %s)", p.state.next))
 	for param in info.params {
 		if param.entity < 0 {

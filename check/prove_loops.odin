@@ -524,7 +524,7 @@ is_known_here :: proc(p: ^Prover, e: ^ast.Expr) -> bool {
 		if found == nil {
 			return false
 		}
-		return found.kind == .Constant || index in p.state.vars || index in p.places || is_global(p, index) && !p.all.boxed[index]
+		return found.kind == .Constant || index in p.state.vars || index in p.places || is_global(p, index)
 	case ^ast.Selector_Expr:
 		if index := entity_at(p.c, n.field.pos.offset); index >= 0 && entity(p.c, index).kind == .Constant {
 			return true

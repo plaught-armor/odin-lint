@@ -193,7 +193,7 @@ class Maker:
                 type = "Nest"
         elif kind < 0.85:
             type = r.choice(["int", "u8", "i16"])
-            arrays = [n for n in self.known("[4]" + type, True) if n != "table"]
+            arrays = self.known("[4]" + type, True)
             if not arrays:
                 return
             low = r.randrange(3)
@@ -203,7 +203,7 @@ class Maker:
             type = r.choice(["int", "u8", "i16", "Pair"])
             places = self.parts("Pair")
             place = self.place(type) if type != "Pair" else r.choice(places) if places else None
-            if place is None or place.endswith("^") or place.startswith(("shared", "table", "pair")):
+            if place is None or place.endswith("^"):
                 return
             self.put(f"{name} := &{place}")
             type = "^" + type
@@ -218,6 +218,16 @@ class Maker:
             self.put(f"{name} = {r.choice(self.known(type))}")
             return
         type = r.choice(["int", "int", "u8", "i16", self.any_int(), "f32", "bool", "bool", "Few", "Many"])
+        arrays = [(n, elem) for elem in ("int", "u8", "i16") for n in self.known("[4]" + elem, True)]
+        if arrays and r.random() < 0.12:
+            name, elem = r.choice(arrays)
+            picks = "".join(r.choice("xyzw") for _ in range(r.randint(2, 4)))
+            value = f"{{{', '.join(self.expr(elem, 1) for _ in picks)}}}"
+            same = [n for n, e in arrays if e == elem]
+            if r.random() < 0.5:
+                value = f"{r.choice(same)}.{''.join(r.choice('xyzw') for _ in picks)}"
+            self.put(f"{name}.{picks} {r.choice(['=', '=', '+=', '-='])} {value}")
+            return
         place = self.place(type)
         if place is None:
             return
