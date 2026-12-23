@@ -161,7 +161,8 @@ root_of :: proc(r: ^Region, e: ^ast.Expr) -> Root {
 		}
 		inner := ast.unparen_expr(n.expr)
 		if index, ok := inner.derived.(^ast.Index_Expr); ok {
-			return root_of(r, index.expr)
+			raw := raw_of(r.c, index.expr)
+			return root_of(r, raw != nil ? raw : index.expr)
 		}
 		return root_of(r, inner)
 	case ^ast.Comp_Lit:
@@ -211,7 +212,6 @@ outer_alias :: proc(all: ^Prove, c: ^Check, n: ^ast.Range_Stmt) {
 	}
 }
 
-@(private = "file")
 no_effects_known :: proc(r: ^Region, format: string, args: ..any) {
 	if r.effects.unknown == "" {
 		r.effects.unknown = fmt.aprintf(format, ..args)
@@ -259,22 +259,24 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 		}
 		return w, false
 	case ^ast.Index_Expr:
-		if part, ok := named_write(r, n.expr); ok {
+		raw := raw_of(r.c, n.expr)
+		over := raw != nil ? raw : n.expr
+		if part, ok := named_write(r, over); ok {
 			return part, false
 		}
-		type := type_in(r, n.expr)
+		type := type_in(r, over)
 		through := type.kind == .Pointer
 		if through {
 			type = type.elem
 		}
 		#partial switch type.kind {
 		case .Slice:
-			return {heap = type.elem.name, root = root_of(r, n.expr)}, true
+			return {heap = type.elem.name, root = root_of(r, over)}, true
 		case .Array:
 			if through {
-				return {heap = type.name, root = root_of(r, n.expr)}, false
+				return {heap = type.name, root = root_of(r, over)}, false
 			}
-			w, _ = write_to(r, n.expr)
+			w, _ = write_to(r, over)
 			return w, false
 		}
 	case ^ast.Matrix_Index_Expr:
@@ -370,6 +372,10 @@ visit_effects :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 
 @(private = "file")
 call_effects :: proc(r: ^Region, call: ^ast.Call_Expr) {
+	if name, known := intrinsic_name(r.all, r.c, call); known {
+		intrinsic_effects(r, call, name)
+		return
+	}
 	if u, unseen := unseen_call(r.all, r.c, call); unseen {
 		unseen_effects(r, u, call)
 		return

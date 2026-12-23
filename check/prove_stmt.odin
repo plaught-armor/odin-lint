@@ -263,7 +263,7 @@ name_type :: proc(p: ^Prover, name: ^ast.Expr) -> ^PType {
 @(private = "file")
 decl_vals :: proc(p: ^Prover, n: ^ast.Value_Decl) -> []Val {
 	if len(n.values) == 1 && len(n.names) > 1 {
-		vals := eval_all(p, n.values[0])
+		vals := eval_all(p, n.values[0], nil, len(n.names))
 		for &v, i in vals {
 			if i < len(n.names) {
 				v = convert(p, v, name_type(p, n.names[i]), n)
@@ -332,7 +332,7 @@ exec_assign :: proc(p: ^Prover, n: ^ast.Assign_Stmt) {
 	}
 	vals: [dynamic]Val
 	if len(n.rhs) == 1 && len(n.lhs) > 1 {
-		append(&vals, ..eval_all(p, n.rhs[0]))
+		append(&vals, ..eval_all(p, n.rhs[0], nil, len(n.lhs)))
 	} else {
 		for r, i in n.rhs {
 			append(&vals, val_of(p, r, places[i].type))
@@ -434,7 +434,7 @@ exec_return :: proc(p: ^Prover, n: ^ast.Return_Stmt) {
 	results := p.frame.info.results
 	vals: [dynamic]Val
 	if len(n.results) == 1 && len(results) > 1 {
-		append(&vals, ..eval_all(p, n.results[0]))
+		append(&vals, ..eval_all(p, n.results[0], nil, len(results)))
 	} else {
 		for r, i in n.results {
 			append(&vals, convert(p, val_of(p, r, results[i].type), results[i].type, r))

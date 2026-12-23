@@ -411,7 +411,6 @@ pointed :: proc(p: ^Prover, v: Val, node: ^ast.Node) -> PPlace {
 	}
 }
 
-@(private = "file")
 behind_pointer :: proc(p: ^Prover, place: PPlace, node: ^ast.Node) -> PPlace {
 	if place.type == nil || place.type.kind != .Pointer {
 		return place
@@ -471,7 +470,8 @@ used_place :: proc(p: ^Prover, base: PPlace, name: string, node: ^ast.Node) -> P
 
 @(private = "file")
 element_place :: proc(p: ^Prover, n: ^ast.Index_Expr) -> PPlace {
-	base := behind_pointer(p, pplace_of(p, n.expr), n.expr)
+	raw := p.spec ? nil : raw_of(p.c, n.expr)
+	base := behind_pointer(p, pplace_of(p, raw != nil ? raw : n.expr), n.expr)
 	#partial switch base.type.kind {
 	case .Array:
 		index := val_of(p, n.index, base.type.index)

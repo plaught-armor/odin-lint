@@ -14,15 +14,16 @@ given, because it is proved on its own.
 
 MOST_INLINED :: 6
 
-eval_all :: proc(p: ^Prover, e: ^ast.Expr, want: ^PType = nil) -> []Val {
+// `count` says how many values are asked for: some calls only tell of a failure when they are asked.
+eval_all :: proc(p: ^Prover, e: ^ast.Expr, want: ^PType = nil, count := 1) -> []Val {
 	if p.refused != "" || p.state.dead {
 		return {}
 	}
 	#partial switch n in e.derived {
 	case ^ast.Paren_Expr:
-		return eval_all(p, n.expr, want)
+		return eval_all(p, n.expr, want, count)
 	case ^ast.Call_Expr:
-		return p.spec ? one(spec_call(p, n, want)) : call_vals(p, n, want)
+		return p.spec ? one(spec_call(p, n, want)) : call_vals(p, n, want, count)
 	case ^ast.Or_Return_Expr:
 		vals, good := checked_vals(p, n.expr, e)
 		if good != "" {
@@ -62,7 +63,7 @@ one :: proc(v: Val) -> []Val {
 // The values of a call whose last one says whether it went well, and the condition that it did.
 @(private = "file")
 checked_vals :: proc(p: ^Prover, e, node: ^ast.Expr) -> (vals: []Val, good: string) {
-	vals = eval_all(p, e)
+	vals = eval_all(p, e, nil, 2)
 	if p.refused != "" || p.state.dead {
 		return vals, ""
 	}
@@ -72,6 +73,8 @@ checked_vals :: proc(p: ^Prover, e, node: ^ast.Expr) -> (vals: []Val, good: stri
 	}
 	last := vals[len(vals) - 1]
 	#partial switch last.type.kind {
+	case .Unknown:
+		return vals, fmt.aprintf("(= %s %s)", last.term, zero_of(last.type) or_else "")
 	case .Bool:
 		return vals, last.term
 	case .Enum:
@@ -111,10 +114,13 @@ calls_something :: proc(e: ^ast.Expr) -> bool {
 }
 
 @(private = "file")
-call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> []Val {
+call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType, count: int) -> []Val {
 	if is_cast(p.c, call) {
 		type := type_from(p, call.expr)
 		return one(cast_val(p, val_of(p, call.args[0], type), type, call))
+	}
+	if name, known := intrinsic_name(p.all, p.c, call); known {
+		return intrinsic_vals(p, call, name, want)
 	}
 	if u, unseen := unseen_call(p.all, p.c, call); unseen {
 		return u.library && is_harmless(u.callee) ? outside_vals(p, call, u.callee) : unseen_vals(p, u, call)
@@ -127,7 +133,7 @@ call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> []Val {
 		return one(builtin_val(p, call, callee.called, want))
 	}
 	if callee.pkg == "runtime" {
-		return runtime_vals(p, call, callee.called, want)
+		return runtime_vals(p, call, callee.called, want, count)
 	}
 	if info, known := p.all.procs[callee.entity]; known {
 		args, loans, given := arguments(p, info, call)
@@ -373,8 +379,10 @@ clamped :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> Val {
 	return r
 }
 
-@(private = "file")
-runtime_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string, want: ^PType) -> []Val {
+runtime_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, name: string, want: ^PType, count: int) -> []Val {
+	if count > 1 && (name == "append" || name == "make" || name == "new") {
+		return allocation_vals(p, call, name)
+	}
 	switch name {
 	case "append":
 		return one(append_val(p, call))
@@ -558,12 +566,12 @@ make_val :: proc(p: ^Prover, call: ^ast.Call_Expr) -> Val {
 	}
 	length := "0"
 	for arg, i in call.args[1:] {
-		if _, named := arg.derived.(^ast.Field_Value); named {
+		if _, named := arg.derived.(^ast.Field_Value); named || is_allocator(p.c, arg) {
 			continue
 		}
 		v := val_of(p, arg, ptype_of(p.types, "int"))
 		if v.type == nil || !is_whole_type(v.type) {
-			break // an allocator
+			break
 		}
 		must(p, fmt.aprintf("(<= 0 %s)", v.term), arg, "`%s` can be negative", short_text(p, arg))
 		if i == 0 {

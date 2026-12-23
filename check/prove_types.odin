@@ -95,6 +95,11 @@ ptypes_init :: proc(t: ^PTypes, sem: ^tf.Semantics, spelled: map[i32]string) {
 	add(t, {kind = .Int, name = "uint", sort = "Int", bits = 64})
 	add(t, {kind = .Int, name = "byte", sort = "Int", bits = 8})
 	add(t, {kind = .Int, name = "rune", sort = "Int", bits = 32, signed = true})
+	for name, i in ([]string{"i16", "i32", "i64", "i128", "u16", "u32", "u64", "u128"}) {
+		for order in ([]string{"le", "be"}) {
+			add(t, {kind = .Int, name = strings.concatenate({name, order}), sort = "Int", bits = 16 << uint(i % 4), signed = i < 4})
+		}
+	}
 	add(t, {kind = .Bool, name = "bool", sort = "Bool"})
 	add(t, {kind = .Bool, name = "untyped bool", sort = "Bool"})
 	add(t, {kind = .Untyped_Int, name = "untyped integer", sort = "Int"})
@@ -105,6 +110,14 @@ ptypes_init :: proc(t: ^PTypes, sem: ^tf.Semantics, spelled: map[i32]string) {
 	add(t, {kind = .Float, name = "untyped float", sort = "(_ FloatingPoint 11 53)", bits = 64})
 	add(t, {kind = .Slice, name = "string", sort = "Slice", elem = t.known["u8"], string_like = true})
 	add(t, {kind = .Slice, name = "untyped string", sort = "Slice", elem = t.known["u8"], string_like = true})
+	errors: map[string]i128
+	for name, i in ([]string{"None", "Out_Of_Memory", "Invalid_Pointer", "Invalid_Argument", "Mode_Not_Implemented"}) {
+		errors[name] = i128(i)
+	}
+	// Its members are not listed when the program does not name them. It may also have a type of that name itself.
+	if made_of, named := t.names["Allocator_Error"]; !named || strings.contains(made_of, "Mode_Not_Implemented") {
+		add(t, {kind = .Enum, name = "Allocator_Error", sort = "Int", bits = 8, members = errors, closed = true})
+	}
 }
 
 PROVE_PRELUDE :: `(set-option :produce-models true)
