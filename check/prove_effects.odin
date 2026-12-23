@@ -31,6 +31,8 @@ Effects :: struct {
 	writes:  map[Write]bool,
 	makes:   bool, // new objects
 	globals: map[i32]bool, // that it reads or writes
+	anything: bool, // all memory and all globals, by code that is not seen
+	gives:   map[string]bool, // the types of what such code returned
 	unknown: string, // why nothing can be said
 }
 
@@ -41,11 +43,12 @@ Region :: struct {
 	declared: map[i32]^ast.Expr, // inside the region, with what they start as
 	aliases:  map[i32]Write, // of `for &x in`: what a write to x is
 	assigned: map[i32]bool, // set again after their declaration
+	apart:    []Loan, // arguments whose own part is written to in another way
 }
 
-effects_in :: proc(all: ^Prove, c: ^Check, nodes: []^ast.Node) -> Effects {
+effects_in :: proc(all: ^Prove, c: ^Check, nodes: []^ast.Node, apart: []Loan = nil) -> Effects {
 	effects: Effects
-	r := Region{all = all, c = c, effects = &effects}
+	r := Region{all = all, c = c, effects = &effects, apart = apart}
 	collect := ast.Visitor{collect_declared, &r}
 	for node in nodes {
 		ast.walk(&collect, node)
@@ -367,6 +370,10 @@ visit_effects :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 
 @(private = "file")
 call_effects :: proc(r: ^Region, call: ^ast.Call_Expr) {
+	if u, unseen := unseen_call(r.all, r.c, call); unseen {
+		unseen_effects(r, u, call)
+		return
+	}
 	callee, ok := callee_of(r.c, call)
 	if !ok {
 		if !is_cast(r.c, call) {
@@ -379,6 +386,14 @@ call_effects :: proc(r: ^Region, call: ^ast.Call_Expr) {
 			no_effects_known(r, "%s", info.effects.unknown)
 		}
 		r.effects.makes ||= info.effects.makes
+		r.effects.anything ||= info.effects.anything
+		for type in info.effects.gives {
+			r.effects.gives[type] = true
+		}
+		if len(info.params) > 0 && info.params[info.variadic].variadic {
+			r.effects.makes = true
+			add_write(r, {heap = info.params[info.variadic].type.elem.name, root = NEW_MEMORY})
+		}
 		for w in info.effects.writes {
 			add_callers_write(r, info, call, w)
 		}
@@ -393,9 +408,6 @@ call_effects :: proc(r: ^Region, call: ^ast.Call_Expr) {
 		return
 	}
 	r.effects.makes = true
-	if entity(r.c, callee.entity).kind != .Builtin && !is_harmless(callee) {
-		no_effects_known(r, "`%s` is in a package that is not checked", callee.name)
-	}
 }
 
 // The effect of a procedure on its parameters, seen from the call.
@@ -424,14 +436,19 @@ add_callers_write :: proc(r: ^Region, info: ^PProc, call: ^ast.Call_Expr, w: Wri
 	add_write(r, n)
 }
 
-// The expression given for parameter `i`, nil when it is left out.
+// Whether the arguments end with `..xs`.
+is_spread :: proc(call: ^ast.Call_Expr) -> bool {
+	return call.ellipsis.pos.line > 0
+}
+
+// The expression given for parameter `i`, nil when it is left out or takes any number of them.
 argument_of :: proc(info: ^PProc, call: ^ast.Call_Expr, i: int) -> ^ast.Expr {
 	for arg, j in call.args {
 		if pair, named := arg.derived.(^ast.Field_Value); named {
 			if ident, ok := pair.field.derived.(^ast.Ident); ok && ident.name == info.params[i].name {
 				return pair.value
 			}
-		} else if j == i {
+		} else if j == i && (i < info.variadic || !info.params[info.variadic].variadic || is_spread(call) && i == info.variadic) {
 			return arg
 		}
 	}
@@ -507,7 +524,7 @@ is_cast :: proc(c: ^Check, call: ^ast.Call_Expr) -> bool {
 is_harmless :: proc(callee: Callee) -> bool {
 	switch callee.pkg {
 	case "fmt", "log", "math", "time":
-		return !strings.has_prefix(callee.name, "sb") && !strings.has_prefix(callee.name, "bprint")
+		return !strings.has_prefix(callee.name, "sb") && !strings.has_prefix(callee.name, "bprint") && !strings.has_prefix(callee.name, "wprint")
 	case "linalg", "rand", "ease", "bits":
 		for way in ([]string{"^", "[]", "[dynamic]", "map[", "proc("}) {
 			if strings.contains(strings.trim_prefix(callee.type, "proc"), way) {
@@ -527,13 +544,15 @@ settle_effects :: proc(all: ^Prove) {
 			effects := effects_in(all, info.c, {info.lit.body})
 			seen: Effects
 			seen.makes, seen.unknown, seen.globals = effects.makes, effects.unknown, effects.globals
+			seen.anything, seen.gives = effects.anything, effects.gives
 			for w in effects.writes {
 				if n, outside := seen_outside_of(all, info, w); outside {
 					seen.writes[n] = true
 				}
 			}
 			old := &info.effects
-			more := len(seen.writes) != len(old.writes) || len(seen.globals) != len(old.globals)
+			more := len(seen.writes) != len(old.writes) || len(seen.globals) != len(old.globals) || len(seen.gives) != len(old.gives)
+			more ||= seen.anything != old.anything
 			if more || seen.makes != old.makes || (seen.unknown == "") != (old.unknown == "") {
 				info.effects = seen
 				changed = true
@@ -571,7 +590,10 @@ havoc :: proc(p: ^Prover, effects: ^Effects, node: ^ast.Node) {
 		fact(p, fmt.aprintf("(<= %s %s)", before.next, next))
 		p.state.next = next
 	}
-	for heap in heaps_written(effects) {
+	if effects.anything {
+		havoc_all(p)
+	}
+	for heap in effects.anything ? nil : heaps_written(effects) {
 		havoc_heap(p, effects, ptype_of(p.types, heap), &before)
 	}
 	fields: map[i32][dynamic]string
@@ -584,7 +606,7 @@ havoc :: proc(p: ^Prover, effects: ^Effects, node: ^ast.Node) {
 		}
 	}
 	for index in sorted_keys(fields) {
-		old := p.state.vars[index] or_else first_global(p, index)
+		old := p.state.vars[index] or_else first_global(p, p.state.epoch, index)
 		hint := (entity(p.c, index) or_else nil) == nil ? "k" : entity(p.c, index).name
 		p.state.vars[index] = forgotten(p, old, fields[index][:], hint)
 	}

@@ -33,6 +33,7 @@ PParam :: struct {
 	entity:     i32, // -1 if it has no name
 	type:       ^PType,
 	default:    ^ast.Expr,
+	variadic:   bool, // takes any number of arguments
 	may_be_nil: bool, // the procedure looks whether it is
 }
 
@@ -51,6 +52,7 @@ PProc :: struct {
 	makes:    []string, // parameters that need not keep the invariants of their structs yet
 	leading:  map[^ast.Call_Expr]bool, // the asserts it starts with
 	params:   []PParam,
+	variadic: int, // the parameter that takes any number of arguments, 0 when that one does not
 	results:  []PParam,
 	effects:  Effects,
 }
@@ -70,6 +72,7 @@ Prove :: struct {
 	checks:   []Check,
 	types:    PTypes,
 	folder:   string, // for the scripts
+	library:  string, // where Odin's own packages are
 	solver:   string,
 	boxed:    map[i32]bool, // variables whose address is taken
 	aliases:  map[i32]Write, // of `for &x in`
@@ -141,6 +144,7 @@ load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 		collect_constants(all, &c)
 	}
 	ptypes_init(&all.types, sem, spelled)
+	all.library = library_folder(all, sem.files)
 	for &e, i in sem.entities {
 		// The compiler gives the variable of `for &x in` a package, as if it were a package variable.
 		for &c in all.checks {
@@ -417,10 +421,9 @@ prove_params :: proc(all: ^Prove, info: ^PProc, list: ^ast.Field_List, texts: []
 		if .Using in field.flags {
 			info.refused = "has a `using` parameter, which the prover does not know"
 		}
+		variadic := false
 		if field.type != nil {
-			if _, variadic := field.type.derived.(^ast.Ellipsis); variadic {
-				info.refused = "takes any number of arguments, which the prover does not know"
-			}
+			_, variadic = field.type.derived.(^ast.Ellipsis)
 		}
 		for name in field.names {
 			if _, is_poly := name.derived.(^ast.Poly_Type); is_poly {
@@ -430,6 +433,10 @@ prove_params :: proc(all: ^Prove, info: ^PProc, list: ^ast.Field_List, texts: []
 			text := entity_type(info.c, param.entity)
 			if len(params) < len(texts) {
 				text = texts[len(params)]
+			}
+			if variadic {
+				param.variadic, info.variadic = true, len(params)
+				text = strings.has_prefix(text, "[]") ? text : fmt.aprintf("[]%s", strings.trim_prefix(text, ".."))
 			}
 			param.type = ptype_of(&all.types, text)
 			if param.name == "_" || param.entity < 0 {

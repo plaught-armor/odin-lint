@@ -41,6 +41,7 @@ PState :: struct {
 	dead:  bool, // no run gets here
 	vars:  map[i32]Val, // entity to value. Of a boxed one the term is its object. Globals are missing until written
 	heaps: map[string]string, // element type to heap, missing until written
+	epoch: ^Epoch, // what the missing ones hold
 	next:  string, // no object made so far has this number or a higher one
 }
 
@@ -93,6 +94,7 @@ Prover :: struct {
 	frame:     ^PFrame,
 	inlined:   [dynamic]Inlined,
 	declared:  map[string]bool, // first values of globals and heaps
+	epochs:    int, // how many there are
 	addresses: [dynamic]string, // of globals
 	first_next: string, // `next` at the start: every older object is below it
 	bound:     [dynamic]string, // variables of the quantifiers around this
@@ -163,32 +165,22 @@ heap_sort :: proc(elem: ^PType) -> string {
 	return fmt.aprintf("(Array Int (Array Int %s))", elem.sort)
 }
 
-first_heap :: proc(p: ^Prover, elem: ^PType) -> string {
-	name := smt_name("heap of ", elem.name)
-	if name not_in p.declared {
-		p.declared[name] = true
-		write(p, "(declare-const %s %s)", name, heap_sort(elem))
-	}
-	return name
+first_heap :: proc(p: ^Prover, epoch: ^Epoch, elem: ^PType) -> string {
+	return first_term(p, epoch, fmt.aprintf("heap of %s", elem.name), heap_sort(elem))
 }
 
 heap_of :: proc(p: ^Prover, elem: ^PType) -> string {
-	return p.state.heaps[elem.name] or_else first_heap(p, elem)
+	return p.state.heaps[elem.name] or_else first_heap(p, p.state.epoch, elem)
 }
 
 set_heap :: proc(p: ^Prover, elem: ^PType, term: string) {
 	p.state.heaps[elem.name] = name_term(p, heap_sort(elem), term, "heap")
 }
 
-first_global :: proc(p: ^Prover, index: i32) -> Val {
+first_global :: proc(p: ^Prover, epoch: ^Epoch, index: i32) -> Val {
 	e := entity(p.c, index)
 	type := ptype_of(p.types, entity_type(p.c, index))
-	name := smt_name("global ", fmt.aprintf("%s %d", e.name, index))
-	if name not_in p.declared {
-		p.declared[name] = true
-		write(p, "(declare-const %s %s)", name, type.sort)
-	}
-	return {term = name, type = type}
+	return {term = first_term(p, epoch, fmt.aprintf("global %s %d", e.name, index), type.sort), type = type}
 }
 
 /*
@@ -255,6 +247,7 @@ join_two :: proc(p: ^Prover, a, b: PState) -> (n: PState) {
 		return a == b ? a : name_term(p, sort, fmt.aprintf("(ite %s %s %s)", cond, a, b), "join")
 	}
 	n.pc = name_term(p, "Bool", fmt.aprintf("(or %s %s)", a.pc, b.pc), "path")
+	n.epoch = join_epochs(p, a, b)
 	n.next = pick(p, a.pc, "Int", a.next, b.next)
 	for k in sorted_keys(a.vars) {
 		v := a.vars[k]
@@ -263,7 +256,7 @@ join_two :: proc(p: ^Prover, a, b: PState) -> (n: PState) {
 			if !is_global(p, k) {
 				continue
 			}
-			w = first_global(p, k)
+			w = first_global(p, b.epoch, k)
 		}
 		if v.term == w.term {
 			n.vars[k] = v
@@ -275,7 +268,7 @@ join_two :: proc(p: ^Prover, a, b: PState) -> (n: PState) {
 	for k in sorted_keys(b.vars) {
 		w := b.vars[k]
 		if k not_in a.vars && is_global(p, k) {
-			v := first_global(p, k)
+			v := first_global(p, a.epoch, k)
 			n.vars[k] = {term = pick(p, a.pc, w.type.sort, v.term, w.term), type = w.type}
 		}
 	}
@@ -293,8 +286,8 @@ join_two :: proc(p: ^Prover, a, b: PState) -> (n: PState) {
 @(private = "file")
 join_heap :: proc(p: ^Prover, n: ^PState, key: string, a, b: PState) {
 	elem := ptype_of(p.types, key)
-	v := a.heaps[key] or_else first_heap(p, elem)
-	w := b.heaps[key] or_else first_heap(p, elem)
+	v := a.heaps[key] or_else first_heap(p, a.epoch, elem)
+	w := b.heaps[key] or_else first_heap(p, b.epoch, elem)
 	n.heaps[key] = v == w ? v : name_term(p, heap_sort(elem), fmt.aprintf("(ite %s %s %s)", a.pc, v, w), "heap")
 }
 
@@ -351,7 +344,7 @@ read_base :: proc(p: ^Prover, place: PPlace) -> Val {
 		if v, ok := p.state.vars[place.entity]; ok {
 			return v
 		}
-		return is_global(p, place.entity) ? first_global(p, place.entity) : {}
+		return is_global(p, place.entity) ? first_global(p, p.state.epoch, place.entity) : {}
 	case .Heap:
 		heap := heap_of(p, place.from)
 		return {term = fmt.aprintf("(select (select %s %s) %s)", heap, place.object, place.index), type = place.from}

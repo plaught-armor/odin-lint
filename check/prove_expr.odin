@@ -908,6 +908,10 @@ equality :: proc(p: ^Prover, a, b: Val, node: ^ast.Node) -> string {
 		}
 		return fmt.aprintf("(= %s %s)", a.term, b.term)
 	case .Unknown, .Struct, .Array, .Matrix:
+		if zero, known := zero_of(a.type); known && a.type.kind == .Unknown && (a.term == zero || b.term == zero) {
+			// Only nil: a callback, a map or a union that is there or not.
+			return fmt.aprintf("(= %s %s)", a.term, b.term)
+		}
 		if !comparable(a.type) {
 			break
 		}

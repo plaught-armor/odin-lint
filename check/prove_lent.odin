@@ -64,7 +64,7 @@ take_back :: proc(p: ^Prover, info: ^PProc, loans: []Loan) {
 		if p.state.dead || p.refused != "" {
 			return
 		}
-		if writes_heap(info, info.params[loan.param].type.elem) {
+		if info.effects.anything || writes_heap(info, info.params[loan.param].type.elem) {
 			write_place(p, loan.place, read_place(p, loan.copy, loan.node), loan.node)
 		}
 	}
@@ -99,6 +99,11 @@ cannot_lend :: proc(p: ^Prover, info: ^PProc, loan: Loan) -> string {
 			return fmt.aprintf("`%s` can reach the whole `%s` through `%s`", info.name, whole.name, entity(info.c, index).name)
 		}
 	}
+	for type in info.effects.gives {
+		if holds_or_leads_to(ptype_of(p.types, type), whole) {
+			return fmt.aprintf("`%s` calls code that may give it the whole `%s`", info.name, whole.name)
+		}
+	}
 	for result in info.results {
 		if can_keep(result.type, info.params[loan.param].type) {
 			return fmt.aprintf("`%s` may give the pointer back", info.name)
@@ -117,6 +122,9 @@ cannot_lend :: proc(p: ^Prover, info: ^PProc, loan: Loan) -> string {
 // the part, however else it can reach that.
 @(private = "file")
 only_reads :: proc(info: ^PProc, loan: Loan) -> bool {
+	if info.effects.anything {
+		return false
+	}
 	lent := info.params[loan.param].type.elem
 	for w in info.effects.writes {
 		if w.heap == "" || w.heap == loan.place.from.name || w.heap == lent.name {
@@ -200,7 +208,6 @@ apart :: proc(a, b: PPlace) -> string {
 }
 
 // What the assignment to a part that is lent for `param` writes. Not `ok` when the argument is no such part.
-@(private = "file")
 part_write :: proc(r: ^Region, arg: ^ast.Expr, type: ^PType) -> (whole: Write, ok: bool) {
 	if arg == nil {
 		return
@@ -239,7 +246,7 @@ lent_effects :: proc(r: ^Region, info: ^PProc, call: ^ast.Call_Expr) {
 		}
 		r.effects.makes = true
 		add_write(r, {heap = param.type.elem.name, root = NEW_MEMORY})
-		written := false
+		written := info.effects.anything
 		for w in info.effects.writes {
 			if w.heap == param.type.elem.name {
 				written = true

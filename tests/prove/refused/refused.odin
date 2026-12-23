@@ -3,9 +3,9 @@ package refused
 
 import "core:slice"
 
-// ensures: result ==> len(s) > 0
-elsewhere :: proc(s: []int) -> bool {
-	return slice.contains(s, 0) // want
+// ensures: true
+elsewhere :: proc(s: []int) -> []int {
+	return slice.mapper(s, proc(x: int) -> int { return x }) // want
 }
 
 // ensures: result == m[1]
@@ -32,11 +32,6 @@ of_union :: proc(s: Shape) -> int {
 		return 0
 	}
 	return 1
-}
-
-// ensures: result == 1
-through :: proc(callback: proc() -> int) -> int {
-	return callback() // want
 }
 
 // ensures: result == 2

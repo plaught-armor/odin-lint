@@ -116,6 +116,9 @@ call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> []Val {
 		type := type_from(p, call.expr)
 		return one(cast_val(p, val_of(p, call.args[0], type), type, call))
 	}
+	if u, unseen := unseen_call(p.all, p.c, call); unseen {
+		return u.library && is_harmless(u.callee) ? outside_vals(p, call, u.callee) : unseen_vals(p, u, call)
+	}
 	callee, ok := callee_of(p.c, call)
 	if !ok {
 		return one(refuse_proof(p, call, "the prover does not know what `%s` calls", short_text(p, call)))
@@ -135,15 +138,12 @@ call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> []Val {
 		take_back(p, info, loans)
 		return vals
 	}
-	return outside_vals(p, call, callee)
+	return one(refuse_proof(p, call, "the prover does not know what `%s` calls", short_text(p, call)))
 }
 
 // Code of another package. It is taken at its word: `fmt` and `log` change nothing, `math` computes what it says.
 @(private = "file")
 outside_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, callee: Callee) -> []Val {
-	if !is_harmless(callee) {
-		return one(refuse_proof(p, call, "`%s` is in a package that is not checked", short_text(p, call.expr)))
-	}
 	args: [dynamic]Val
 	results := results_of(callee.type)
 	for arg in call.args {
@@ -160,7 +160,7 @@ outside_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, callee: Callee) -> []Val 
 	for result in results {
 		type := ptype_of(p.types, result)
 		if strings.contains(result, "$") {
-			if type = bound_type(p, callee, result, args[:]); type == nil {
+			if type = bound_type(p, callee.type, result, args[:]); type == nil {
 				return one(refuse_proof(p, call, "the prover does not know the type of `%s`", short_text(p, call)))
 			}
 		}
@@ -189,14 +189,13 @@ outside_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, callee: Callee) -> []Val 
 }
 
 // What `result` is in this call of a generic procedure: "$T" where a parameter is "$T" or "$T/[$N]$E", or its "$E".
-@(private = "file")
-bound_type :: proc(p: ^Prover, callee: Callee, result: string, args: []Val) -> ^PType {
-	open := strings.index_byte(callee.type, '(')
-	close := strings.index(callee.type, ") ->")
+bound_type :: proc(p: ^Prover, called: string, result: string, args: []Val) -> ^PType {
+	open := strings.index_byte(called, '(')
+	close := strings.index(called, ") ->")
 	if open < 0 || close < open {
 		return nil
 	}
-	for param, i in split_top(callee.type[open + 1:close]) {
+	for param, i in split_top(called[open + 1:close]) {
 		if i >= len(args) || args[i].type == nil || strings.has_prefix(args[i].type.name, "untyped") {
 			continue
 		}
@@ -204,7 +203,7 @@ bound_type :: proc(p: ^Prover, callee: Callee, result: string, args: []Val) -> ^
 		name := param
 		if slash := strings.index_byte(param, '/'); slash >= 0 {
 			name = param[:slash]
-			if strings.has_suffix(param[slash:], fmt.tprintf("]%s", result)) && type.kind == .Array {
+			if strings.has_suffix(param[slash:], fmt.tprintf("]%s", result)) && (type.kind == .Array || type.kind == .Slice) {
 				return type.elem
 			}
 		}
@@ -610,6 +609,10 @@ arguments :: proc(p: ^Prover, info: ^PProc, call: ^ast.Call_Expr) -> (vals: []Va
 	vals = make([]Val, len(info.params))
 	parts: [dynamic]Loan
 	for param, i in info.params {
+		if param.variadic && !is_spread(call) {
+			vals[i] = gathered(p, call.args[min(i, len(call.args)):], param.type, call)
+			continue
+		}
 		if arg := argument_of(info, call, i); arg != nil {
 			place, is_name := named_place(p, arg)
 			if whole := addressed(arg); whole != nil || is_name {
