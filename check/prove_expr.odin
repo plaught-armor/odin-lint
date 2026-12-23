@@ -539,15 +539,18 @@ slice_val :: proc(p: ^Prover, n: ^ast.Slice_Expr) -> Val {
 	return {term = name_term(p, "Slice", fmt.aprintf("(slice %s %s (- %s %s))", object, start, high, low), "slice"), type = type}
 }
 
+address_val :: proc(p: ^Prover, place: PPlace, node: ^ast.Node) -> Val {
+	if place.kind != .Heap || len(place.path) > 0 {
+		return refuse_proof(p, node, "the prover cannot follow the address `%s`", short_text(p, node))
+	}
+	type := ptype_of(p.types, fmt.aprintf("^%s", place.type.name))
+	return {term = name_term(p, "Ptr", fmt.aprintf("(ptr %s %s)", place.object, place.index), "ptr"), type = type}
+}
+
 @(private = "file")
 unary_val :: proc(p: ^Prover, n: ^ast.Unary_Expr, want: ^PType) -> Val {
 	if n.op.kind == .And {
-		place := pplace_of(p, n.expr)
-		if place.kind != .Heap || len(place.path) > 0 {
-			return refuse_proof(p, n, "the prover cannot follow the address `%s`", short_text(p, n))
-		}
-		type := ptype_of(p.types, fmt.aprintf("^%s", place.type.name))
-		return {term = name_term(p, "Ptr", fmt.aprintf("(ptr %s %s)", place.object, place.index), "ptr"), type = type}
+		return address_val(p, pplace_of(p, n.expr), n)
 	}
 	v := val_of(p, n.expr, want)
 	#partial switch v.type.kind {

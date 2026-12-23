@@ -30,6 +30,7 @@ Write :: struct {
 Effects :: struct {
 	writes:  map[Write]bool,
 	makes:   bool, // new objects
+	globals: map[i32]bool, // that it reads or writes
 	unknown: string, // why nothing can be said
 }
 
@@ -212,7 +213,6 @@ no_effects_known :: proc(r: ^Region, format: string, args: ..any) {
 }
 
 // What an assignment to `e` writes. `top` says that all of it is written, and not some part of an array in it.
-@(private = "file")
 write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 	#partial switch n in e.derived {
 	case ^ast.Paren_Expr:
@@ -300,7 +300,6 @@ holding_field :: proc(r: ^Region, type: ^PType, name: string) -> string {
 	return holder
 }
 
-@(private = "file")
 add_write :: proc(r: ^Region, w: Write) {
 	r.effects.writes[w] = true
 }
@@ -314,6 +313,11 @@ visit_effects :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 	#partial switch n in node.derived {
 	case ^ast.Proc_Lit:
 		return nil
+	case ^ast.Ident:
+		index := entity_at(r.c, n.pos.offset)
+		if e := entity(r.c, index) or_else nil; e != nil && e.kind == .Variable && e.pkg != "" {
+			r.effects.globals[index] = true
+		}
 	case ^ast.Assign_Stmt:
 		for l in n.lhs {
 			if ident, ok := l.derived.(^ast.Ident); ok && ident.name == "_" {
@@ -357,6 +361,10 @@ call_effects :: proc(r: ^Region, call: ^ast.Call_Expr) {
 		for w in info.effects.writes {
 			add_callers_write(r, info, call, w)
 		}
+		for index in info.effects.globals {
+			r.effects.globals[index] = true
+		}
+		lent_effects(r, info, call)
 		return
 	}
 	if callee.pkg == "runtime" {
@@ -376,6 +384,9 @@ add_callers_write :: proc(r: ^Region, info: ^PProc, call: ^ast.Call_Expr, w: Wri
 	for param, i in info.params {
 		if param.entity != w.root.base {
 			continue
+		}
+		if is_to_copy(r, info, call, w, i) {
+			return
 		}
 		arg := argument_of(info, call, i)
 		if arg == nil {
@@ -485,14 +496,15 @@ settle_effects :: proc(all: ^Prove) {
 		for info in all.order {
 			effects := effects_in(all, info.c, {info.lit.body})
 			seen: Effects
-			seen.makes, seen.unknown = effects.makes, effects.unknown
+			seen.makes, seen.unknown, seen.globals = effects.makes, effects.unknown, effects.globals
 			for w in effects.writes {
 				if n, outside := seen_outside_of(all, info, w); outside {
 					seen.writes[n] = true
 				}
 			}
 			old := &info.effects
-			if len(seen.writes) != len(old.writes) || seen.makes != old.makes || (seen.unknown == "") != (old.unknown == "") {
+			more := len(seen.writes) != len(old.writes) || len(seen.globals) != len(old.globals)
+			if more || seen.makes != old.makes || (seen.unknown == "") != (old.unknown == "") {
 				info.effects = seen
 				changed = true
 			}

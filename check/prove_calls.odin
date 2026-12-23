@@ -127,14 +127,13 @@ call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType) -> []Val {
 		return runtime_vals(p, call, callee.called, want)
 	}
 	if info, known := p.all.procs[callee.entity]; known {
-		args, given := arguments(p, info, call)
+		args, loans, given := arguments(p, info, call)
 		if !given {
 			return {}
 		}
-		if info.marked {
-			return call_by_contract(p, info, args, call)
-		}
-		return run_inline(p, info, args, call)
+		vals := info.marked ? call_by_contract(p, info, args, call) : run_inline(p, info, args, call)
+		take_back(p, info, loans)
+		return vals
 	}
 	return outside_vals(p, call, callee)
 }
@@ -582,7 +581,7 @@ new_val :: proc(p: ^Prover, call: ^ast.Call_Expr) -> Val {
 
 // The values of the parameters, those left out included.
 @(private = "file")
-arguments :: proc(p: ^Prover, info: ^PProc, call: ^ast.Call_Expr) -> (vals: []Val, ok: bool) {
+arguments :: proc(p: ^Prover, info: ^PProc, call: ^ast.Call_Expr) -> (vals: []Val, loans: []Loan, ok: bool) {
 	if info.refused != "" {
 		refuse_proof(p, call, "`%s` %s", info.name, info.refused)
 		return
@@ -592,8 +591,18 @@ arguments :: proc(p: ^Prover, info: ^PProc, call: ^ast.Call_Expr) -> (vals: []Va
 		return
 	}
 	vals = make([]Val, len(info.params))
+	parts: [dynamic]Loan
 	for param, i in info.params {
 		if arg := argument_of(info, call, i); arg != nil {
+			if whole := addressed(arg); whole != nil {
+				place := pplace_of(p, whole)
+				if is_part(place, param.type) {
+					append(&parts, Loan{place = place, param = i, node = arg})
+				} else {
+					vals[i] = convert(p, address_val(p, place, arg), param.type, arg)
+				}
+				continue
+			}
 			vals[i] = convert(p, val_of(p, arg, param.type), param.type, arg)
 			continue
 		}
@@ -602,7 +611,10 @@ arguments :: proc(p: ^Prover, info: ^PProc, call: ^ast.Call_Expr) -> (vals: []Va
 		vals[i] = convert(p, val_of(p, param.default, param.type), param.type, call)
 		p.c = c
 	}
-	return vals, p.refused == "" && !p.state.dead
+	if p.refused == "" && !p.state.dead {
+		lend_all(p, info, parts[:], vals, call)
+	}
+	return vals, parts[:], p.refused == "" && !p.state.dead
 }
 
 // What is put aside while a procedure is looked at from inside another.

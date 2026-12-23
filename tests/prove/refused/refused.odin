@@ -51,3 +51,73 @@ last_first :: proc(kind: int) -> int {
 	}
 	return result
 }
+
+Part :: struct {
+	x: int,
+}
+
+Whole :: struct {
+	part: Part,
+	next: ^Whole,
+}
+
+Holder :: struct {
+	kept: ^Part,
+}
+
+the_whole: Whole
+the_holder: Holder
+
+touch_both :: proc(p: ^Part, w: ^Whole) {
+	p.x = 1
+	w.part.x = 2
+}
+
+touch_global :: proc(p: ^Part) {
+	the_whole.part.x = 2
+	p.x = 1
+}
+
+touch_global_below :: proc(p: ^Part) {
+	touch_global(p)
+}
+
+same_back :: proc(p: ^Part) -> ^Part {
+	return p
+}
+
+keep :: proc(p: ^Part) {
+	the_holder.kept = p
+}
+
+keep_in :: proc(p: ^Part, h: ^Holder) {
+	h.kept = p
+}
+
+// ensures: w.part.x == 1
+sees_the_whole :: proc(w: ^Whole) {
+	touch_both(&w.part, w) // want
+}
+
+// ensures: w.part.x == 1
+sees_the_global :: proc(w: ^Whole) {
+	touch_global_below(&w.part) // want
+}
+
+// ensures: w.part.x == old(w.part.x)
+gives_back :: proc(w: ^Whole) {
+	p := same_back(&w.part) // want
+	p.x = 1
+}
+
+// ensures: w.part.x == old(w.part.x)
+kept :: proc(w: ^Whole) {
+	keep(&w.part) // want
+	the_holder.kept.x = 1
+}
+
+// ensures: w.part.x == old(w.part.x)
+kept_in :: proc(w: ^Whole, h: ^Holder) {
+	keep_in(&w.part, h) // want
+	h.kept.x = 1
+}

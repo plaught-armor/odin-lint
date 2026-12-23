@@ -149,8 +149,24 @@ class Maker:
                 places += [f"{n}[{self.index()}]" for n in self.known(elem, elem[1] == "4")]
             places += [f"{n}^" for n in self.known("^" + type)]
         if type == "int":
-            places += [f"{n}.{f}" for n in self.known("Pair", True) for f in "xy"]
+            places += self.parts("int")
         return r.choice(places) if places else None
+
+    def parts(self, type):
+        """Pieces of something bigger."""
+        pairs = [f"{n}.{part}" for n in self.known("Nest", True) for part in ("inner", "list[0]", "list[1]", "list[2]")]
+        if type == "Pair":
+            return pairs
+        return [f"{n}.{f}" for n in self.known("Pair", True) + pairs for f in "xy"]
+
+    def lend(self):
+        """A call that gets the addresses of two pieces."""
+        type, callee = self.rng.choice([("int", "mix"), ("int", "mix_often"), ("Pair", "trade")])
+        parts = [part for part in self.parts(type) if not part.startswith("pair")] # not a global one: the prover refuses that
+        if len(parts) < 2:
+            return
+        one, other = self.rng.sample(parts, 2)
+        self.put(f"{callee}(&{one}, &{other}, {self.expr('int', 1)})")
 
     def declare(self):
         r = self.rng
@@ -168,6 +184,12 @@ class Maker:
         elif kind < 0.7:
             self.put(f"{name} := Pair{{{self.expr('int', 1)}, {self.expr('int', 1)}}}")
             type = "Pair"
+            if r.random() < 0.5:
+                inner = name
+                self.put(f"_ = {inner}")
+                name = self.name("v")
+                self.put(f"{name} := Nest{{inner = {inner}, list = {{{{1, 2}}, {inner}, {{3, 4}}}}}}")
+                type = "Nest"
         elif kind < 0.85:
             type = r.choice(["int", "u8", "i16"])
             arrays = [n for n in self.known("[4]" + type, True) if n != "table"]
@@ -209,7 +231,7 @@ class Maker:
             self.put(f"{place}, {other} = {self.expr(type, 1)}, {self.expr(type, 1)}")
         elif kind < 0.55 and type == "int" and self.others:
             callee = r.choice(self.others)
-            pointer = r.choice(self.known("^int"))
+            pointer = r.choice(self.known("^int") + [f"&{part}" for part in self.parts("int") if not part.startswith("pair")])
             self.put(f"{place} = {callee}({self.expr('int', 1)}, {self.expr('u8', 1)}, {self.expr('i16', 1)}, {self.expr('f32', 0)}, {pointer})")
         else:
             self.put(f"{place} = {self.expr(type)}")
@@ -225,7 +247,9 @@ class Maker:
     def statement(self):
         r = self.rng
         kind = r.random()
-        if self.depth > 3 or kind < 0.35:
+        if r.random() < 0.08:
+            self.lend()
+        elif self.depth > 3 or kind < 0.35:
             self.declare() if r.random() < 0.6 else self.assign()
         elif kind < 0.62:
             self.assign()
@@ -306,6 +330,30 @@ import "core:fmt"
 
 Pair :: struct {
 	x, y: int,
+}
+
+Nest :: struct {
+	inner: Pair,
+	list:  [3]Pair,
+}
+
+mix :: proc(p, q: ^int, by: int) {
+	p^ = q^ ~ by
+	if by > 3 {
+		q^ = by
+	}
+}
+
+// ensures: p^ == by && q^ == old(q^)
+mix_often :: proc(p, q: ^int, by: int) {
+	for _ in 0 ..< 3 {
+		p^ = by
+	}
+}
+
+trade :: proc(p, q: ^Pair, by: int) {
+	p^, q^ = q^, p^
+	q.y = by
 }
 
 Few :: bit_set[0 ..< 8]
