@@ -14,6 +14,7 @@ correct, so the score below shows how far this gets and what is still missed.
 | `checked.sh` | Builds, runs or tests a package with arithmetic that panics when the result does not fit. |
 | `rules/odin.md` | Rules for what the compiler cannot see. Loads when an `.odin` file is read. |
 | `tests/rules/` | Per checker rule, code it must report (marked `// want`) and code it must not. `tests/rules.sh` runs them. |
+| `tests/strict/` | Cases for strict mode: bugs, clean code, and right code it refuses all the same. `tests/strict.sh` runs them. |
 | `tests/bugs/` | One small program per kind of bug, each marked with the tool that catches it. |
 | `tests/bugs.sh` | Runs them all and fails if any mark is wrong. `--check-only` builds nothing. |
 | `tests/checked.sh` | Tests `checked.sh` on the package in `tests/checked/`. |
@@ -62,6 +63,50 @@ A rule for narrowing casts was written and left out (2026-12-22): it found its p
 289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
 
 To accept a line it reports, put `// lint:ignore RULE: reason` above it.
+
+## Strict mode (pilot)
+
+The rules above look for known bugs and are silent about what they cannot follow. Strict mode does the reverse: it
+refuses every line it cannot show to be memory safe, including lines it does not understand.
+
+```sh
+LINT_ARGS=-strict ./lint.sh PATH
+```
+
+It looks for use after free, double free, freeing memory that is not owned, pointers and slices that outlive what they
+point to, and pointers into a container that has since grown. What a procedure does with its arguments is worked out
+from its body, so bugs split over several files are found without annotations. Three comments tell it what it cannot
+see:
+
+| Comment | Where | Meaning |
+|---|---|---|
+| `// static` | a struct field | it only holds literals |
+| `// trusted: reason` | an import | its procedures only borrow what they are given |
+| `// unsafe: reason` | a line, or the one above | the programmer vouches for it |
+
+Results so far:
+
+| Package | Lines without tests | Refused | Marks needed |
+|---|---|---|---|
+| `ballistics-odin`: `ballistics`, `hit` | 1,162 | 0 | 0 |
+| `wire/interest` | 757 | 23 | 5 |
+| `wire/transport` | 1,630 | 169 | not tried |
+| `wire/codec` | 7,639 | 779 | not tried |
+| `check/`, this checker | 9,577 | 1,915 | not tried |
+
+It suits code that computes on its own data. Code that talks to the system, casts pointers or leans on a large
+library gets too many refusals to be worth it yet.
+
+Limits:
+
+- It is tested, not proven. A bug it accepts is a bug in strict mode: add it to `tests/strict/bugs/`.
+- It does not cover leaks, races, overflow (see below), nil, a bad index, or freeing with another allocator than the
+  one that allocated. Nil and a bad index stop the program.
+- `_test.odin` files are not checked.
+- A package it imports is trusted or refused, never looked into.
+- A slice stored in a struct counts as handed over for good. `interest.set_positions_2d`, which keeps the caller's
+  slice, cannot be called twice with the same one from strict code.
+- `tests/strict/limits/` has other right code that it refuses.
 
 ## Overflow
 

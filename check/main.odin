@@ -2,6 +2,7 @@
 odin-lint: checks for bugs the Odin compiler accepts.
 
 	odin-lint SEMANTICS_FILE [-json] [-rules:a,b]
+	odin-lint SEMANTICS_FILE -strict [-json]                          (see strict.odin)
 	odin-lint SEMANTICS_FILE -checked:OUT [-collection:NAME=DIR ...]   (see checked.odin)
 
 SEMANTICS_FILE is what `odin check -export-semantics:json -export-semantics-file:F` wrote. It says which
@@ -36,12 +37,15 @@ main :: proc() {
 	path: string
 	as_json: bool
 	only: []string
+	strict: bool
 	checked_out: string
 	collections: map[string]string
 	for arg in os.args[1:] {
 		switch {
 		case arg == "-json":
 			as_json = true
+		case arg == "-strict":
+			strict = true
 		case strings.has_prefix(arg, "-rules:"):
 			only = strings.split(arg[len("-rules:"):], ",")
 			for name in only {
@@ -93,7 +97,13 @@ main :: proc() {
 	}
 
 	findings: [dynamic]Finding
+	if strict {
+		append(&findings, ..run_strict(&sem))
+	}
 	for &exported in sem.exported {
+		if strict {
+			break
+		}
 		c, ok := load_file(&sem, &exported)
 		if !ok {
 			fail("cannot parse", sem.files[exported.file])
