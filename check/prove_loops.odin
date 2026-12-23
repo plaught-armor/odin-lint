@@ -165,7 +165,8 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 			return
 		}
 	}
-	if type, ok := entity(p.c, entity_at(p.c, over.pos.offset)); ok && type.kind == .Type {
+	_, literal := over.derived.(^ast.Comp_Lit) // begins with the name of a type as well
+	if type, ok := entity(p.c, entity_at(p.c, over.pos.offset)); ok && type.kind == .Type && !literal {
 		members_range(p, loop, n, type_from(p, over))
 		return
 	}

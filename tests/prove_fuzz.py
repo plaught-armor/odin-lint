@@ -12,6 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 INTS = {"int": (64, 1), "i64": (64, 1), "u64": (64, 0), "i32": (32, 1), "u32": (32, 0), "i16": (16, 1), "u16": (16, 0),
         "i8": (8, 1), "u8": (8, 0)}
 FLOATS = ["f32", "f64"]
+SETS = {"Few": (0, 8), "Many": (-3, 40)} # the first member, and how many there can be
 
 
 class Maker:
@@ -57,8 +58,31 @@ class Maker:
         self.zeros.add(type)
         return f"({type}({self.constant(type)}) {'||' if type == 'bool' else '+'} no_{type})"
 
+    def member(self, type, deep):
+        """Always one that the set can have: any other is an error, and gives whatever the bits happen to be."""
+        low, count = SETS[type]
+        return f"({self.expr('int', deep)} %% {count}{f' - {-low}' if low else ''})"
+
+    def set_expr(self, type, deep):
+        r = self.rng
+        names = self.known(type)
+        kind = r.random()
+        if names and (deep == 0 or kind < 0.3):
+            return r.choice(names)
+        if deep == 0 or kind < 0.5:
+            low, count = SETS[type]
+            some = [str(low + n) for n in sorted(r.sample(range(count), r.randrange(4)))]
+            return f"{type}{{{', '.join(some)}}}"
+        if kind < 0.6:
+            return f"{type}{{{self.member(type, deep - 1)}}}"
+        if kind < 0.65:
+            return f"(~{self.set_expr(type, deep - 1)})"
+        return f"({self.set_expr(type, deep - 1)} {r.choice(['+', '-', '&', '~', '|', '&~'])} {self.set_expr(type, deep - 1)})"
+
     def expr(self, type, deep=2):
         r = self.rng
+        if type in SETS:
+            return self.set_expr(type, deep)
         if deep == 0 or r.random() < 0.25:
             names = self.known(type)
             for elem in (["[4]" + type, "[]" + type] if type != "bool" else []):
@@ -74,6 +98,11 @@ class Maker:
         a = self.expr(type, deep - 1)
         if type == "bool":
             kind = r.random()
+            if kind < 0.15:
+                t = r.choice(list(SETS))
+                if r.random() < 0.6:
+                    return f"({self.member(t, deep - 1)} {r.choice(['in', 'not_in'])} {self.expr(t, deep - 1)})"
+                return f"({self.expr(t, deep - 1)} {r.choice(['<', '<=', '==', '!=', '>', '>='])} {self.expr(t, deep - 1)})"
             if kind < 0.7:
                 t = r.choice(list(INTS) + FLOATS)
                 return f"({self.expr(t, deep - 1)} {r.choice(['<', '<=', '==', '!=', '>', '>='])} {self.expr(t, deep - 1)})"
@@ -88,6 +117,8 @@ class Maker:
                 return f"{type}({self.expr(r.choice(['i16', 'u8', 'f32', 'f64']), deep - 1)})"
             return f"(-{a})" if kind < 0.95 else f"abs({a})"
         bits, signed = INTS[type]
+        if type == "int" and r.random() < 0.08:
+            return f"card({self.expr(r.choice(list(SETS)), deep - 1)})"
         kind = r.random()
         if kind < 0.35:
             return f"({a} {r.choice(['+', '-', '*'])} {self.expr(type, deep - 1)})"
@@ -113,7 +144,7 @@ class Maker:
     def place(self, type):
         r = self.rng
         places = self.known(type, True)
-        if type != "bool":
+        if type != "bool" and type not in SETS:
             for elem in ("[4]" + type, "[]" + type):
                 places += [f"{n}[{self.index()}]" for n in self.known(elem, elem[1] == "4")]
             places += [f"{n}^" for n in self.known("^" + type)]
@@ -125,7 +156,10 @@ class Maker:
         r = self.rng
         kind, type = r.random(), r.choice(list(INTS) + ["int", "int", "bool"] + FLOATS)
         name = self.name("v")
-        if kind < 0.45:
+        if r.random() < 0.12:
+            type = r.choice(list(SETS))
+            self.put(f"{name} := {self.expr(type)}")
+        elif kind < 0.45:
             self.put(f"{name}: {type} = {self.expr(type)}")
         elif kind < 0.6:
             type = r.choice(["int", "u8", "i16"])
@@ -159,12 +193,16 @@ class Maker:
             name, type = r.choice(whole)
             self.put(f"{name} = {r.choice(self.known(type))}")
             return
-        type = r.choice(["int", "int", "u8", "i16", self.any_int(), "f32", "bool"])
+        type = r.choice(["int", "int", "u8", "i16", self.any_int(), "f32", "bool", "bool", "Few", "Many"])
         place = self.place(type)
         if place is None:
             return
         kind = r.random()
-        if kind < 0.3 and type in INTS:
+        if type in SETS and kind < 0.6:
+            self.put(f"{place} {r.choice(['+=', '-=', '&=', '~='])} {self.expr(type, 1)}")
+        elif type == "bool" and kind < 0.4:
+            self.put(f"{place} {r.choice(['&&=', '||='])} {self.expr(type, 1)}")
+        elif kind < 0.3 and type in INTS:
             self.put(f"{place} {r.choice(['+=', '-=', '*='])} {self.expr(type, 1)}")
         elif kind < 0.45:
             other = self.place(type)
@@ -235,6 +273,11 @@ class Maker:
             self.put(f"for {'&' if by_address else ''}{name} in {array} {{")
             self.put(f"\t_ = {name}")
             self.block(r.randint(1, 3), [(name, type, by_address)])
+        elif r.random() < 0.3:
+            type = r.choice(list(SETS))
+            self.put(f"{r.choice(['', '#reverse '])}for {name} in ({self.expr(type, 1)}) {{")
+            self.put(f"\t_ = {name}")
+            self.block(r.randint(1, 3), [(name, "int", False)])
         elif r.random() < 0.6:
             self.put(f"for {name} in {r.randrange(3)} {r.choice(['..<', '..='])} {r.randint(3, 5)} {{")
             self.put(f"\t_ = {name}")
@@ -247,7 +290,8 @@ class Maker:
 
     def make(self):
         self.scopes[0] = [("a", "int", False), ("b", "u8", False), ("c", "i16", False), ("d", "f32", False),
-                          ("p", "^int", False), ("shared", "int", True), ("table", "[4]int", True), ("pair", "Pair", True)]
+                          ("p", "^int", False), ("shared", "int", True), ("table", "[4]int", True), ("pair", "Pair", True),
+                          ("few", "Few", True), ("many", "Many", True)]
         for _ in range(self.rng.randint(3, 9)):
             self.statement()
         self.put(f"return {self.expr('int')}")
@@ -264,6 +308,11 @@ Pair :: struct {
 	x, y: int,
 }
 
+Few :: bit_set[0 ..< 8]
+Many :: bit_set[-3 ..= 36]
+
+few: Few
+many: Many
 shared: int
 table: [4]int
 pair: Pair
@@ -284,7 +333,7 @@ def package(makers, results, claim):
             out.append(f"// ensures: result == {results[m.number] + claim}\n")
         if hidden:
             out.append("// requires: " + " && ".join(f"{n} == {v}" for n, v in zip("abcd", m.args)) + "\n")
-        out.append(f"// wraps: made up\ng{m.number} :: proc({'a: int, b: u8, c: i16, d: f32' if hidden else ''}) -> int {{\n\tshared = 11\n\ttable = {{1, 2, 3, 4}}\n\tpair = {{5, 6}}\n\town := 9\n\treturn {call}\n}}\n\n")
+        out.append(f"// wraps: made up\ng{m.number} :: proc({'a: int, b: u8, c: i16, d: f32' if hidden else ''}) -> int {{\n\tshared = 11\n\ttable = {{1, 2, 3, 4}}\n\tpair = {{5, 6}}\n\tfew = {{1, 6}}\n\tmany = {{-3, 20}}\n\town := 9\n\treturn {call}\n}}\n\n")
     calls = "\n".join(f'\tfmt.println({m.number}, g{m.number}({", ".join(m.args) if m.number % 2 == 1 else ""}))' for m in makers)
     out.append("main :: proc() {\n" + calls + "\n}\n")
     return "".join(out)

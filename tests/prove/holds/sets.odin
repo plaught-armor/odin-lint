@@ -151,3 +151,14 @@ turn :: proc(q, r: quaternion128) -> f32 {
 	s := q * r
 	return s.w
 }
+
+// A literal begins with the name of its type, which is something to loop over as well.
+// ensures: 0 <= result && result <= 10
+loop_over_literal :: proc() -> (count: int) {
+	// invariant: 0 <= count && count <= x
+	for x in (Small{2, 5}) {
+		assert(x == 2 || x == 5)
+		count += 1
+	}
+	return
+}
